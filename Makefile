@@ -1,7 +1,7 @@
 BINARY := gossh
 BIN_DIR := bin
 
-.PHONY: build run install fmt vet clean
+.PHONY: build run install test fmt vet clean
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -12,6 +12,9 @@ run:
 
 install:
 	go install .
+
+test:
+	go test -v ./...
 
 fmt:
 	gofmt -w .

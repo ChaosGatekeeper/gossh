@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"gossh/internal/create"
 	"gossh/internal/list"
+	"gossh/internal/sshkeys"
+	"gossh/internal/tui"
 	"gossh/internal/view"
 	"os"
 
@@ -14,6 +17,9 @@ func main() {
 	cmd := &cli.Command{
 		Name:  "gossh",
 		Usage: "gérer ses clés SSH simplement",
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			return tui.Run()
+		},
 		Commands: []*cli.Command{
 			{
 				Name:    "list",
@@ -26,7 +32,7 @@ func main() {
 			{
 				Name:    "view",
 				Aliases: []string{"cat"},
-				Usage:   "voir une clef SSH",
+				Usage:   "voir une clé SSH en détail",
 				Flags: []cli.Flag{
 					&cli.StringFlag{
 						Name:     "name",
@@ -42,7 +48,7 @@ func main() {
 			},
 			{
 				Name:  "create",
-				Usage: "créer une nouvelle clé",
+				Usage: "créer une nouvelle clé SSH",
 				Flags: []cli.Flag{
 					&cli.StringFlag{
 						Name:     "name",
@@ -50,11 +56,30 @@ func main() {
 						Usage:    "nom de la clé",
 						Required: true,
 					},
+					&cli.StringFlag{
+						Name:    "type",
+						Aliases: []string{"t"},
+						Usage:   "algorithme (ed25519, rsa, ecdsa)",
+						Value:   "ed25519",
+					},
+					&cli.StringFlag{
+						Name:    "comment",
+						Aliases: []string{"c"},
+						Usage:   "commentaire de la clé",
+					},
+					&cli.StringFlag{
+						Name:    "passphrase",
+						Aliases: []string{"p"},
+						Usage:   "passphrase de la clé (vide par défaut)",
+					},
 				},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
-					name := cmd.String("name")
-					fmt.Printf("TODO: créer la clé %q\n", name)
-					return nil
+					return create.CreateKey(sshkeys.CreateOptions{
+						Name:       cmd.String("name"),
+						Algorithm:  cmd.String("type"),
+						Comment:    cmd.String("comment"),
+						Passphrase: cmd.String("passphrase"),
+					})
 				},
 			},
 		},

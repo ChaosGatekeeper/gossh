@@ -1,10 +1,11 @@
 # gossh
 
-CLI en Go pour gérer ses clés SSH simplement depuis `~/.ssh`.
+CLI & TUI interactif en Go pour gérer ses clés SSH simplement depuis `~/.ssh`.
 
 ## Prérequis
 
 - Go 1.21+
+- `ssh-keygen` et `ssh-add` (inclus sur macOS / Linux)
 
 ## Installation & Build
 
@@ -18,6 +19,27 @@ make install
 
 ## Utilisation
 
+### Mode interactif (TUI)
+
+Lance simplement `gossh` sans arguments :
+
+```sh
+./bin/gossh
+```
+
+Raccourcis disponibles dans l'interface :
+
+- `↑` / `↓` (ou `j` / `k`) : naviguer dans les clés avec détail en direct (`~/.ssh/config` + Agent SSH)
+- `/` : filtrer en direct par nom, type, commentaire ou hôte
+- `c` : copier la clé publique dans le presse-papiers (`pbcopy`)
+- `a` : charger / décharger la clé dans `ssh-agent`
+- `n` : créer une nouvelle clé (wizard : nom → algorithme → commentaire → passphrase)
+- `d` : supprimer la clé sélectionnée (avec confirmation)
+- `r` : rafraîchir la liste et l'agent SSH
+- `q` : quitter
+
+### Commandes CLI directes
+
 ```sh
 # Lister toutes les clés SSH présentes dans ~/.ssh
 ./bin/gossh list
@@ -27,18 +49,22 @@ make install
 ./bin/gossh view -n id_ed25519
 ./bin/gossh cat -n id_ed25519.pub
 
-# Créer une nouvelle clé (WIP)
-./bin/gossh create -n ma_cle
+# Créer une nouvelle clé directement en CLI
+./bin/gossh create -n ma_cle -t ed25519 -c "moi@machine"
 ```
 
 ## Structure du projet
 
 ```text
 .
-├── main.go              # Point d'entrée et définition des commandes CLI
+├── main.go                    # Point d'entrée (TUI par défaut + sous-commandes CLI)
 ├── internal/
-│   ├── list/list.go     # Affichage des clés SSH sous forme de tableau
-│   └── view/view.go     # Inspection détaillée d'une clé SSH
+│   ├── sshkeys/keys.go        # Cœur métier (lecture, création ssh-keygen, agent, clipboard, suppression)
+│   ├── sshconfig/config.go    # Parsing de ~/.ssh/config et directives Include
+│   ├── tui/                   # Interface interactive Bubble Tea + Lip Gloss
+│   ├── list/list.go           # Commande CLI list (tableau formaté)
+│   ├── view/view.go           # Commande CLI view (fiche détaillée)
+│   └── create/create.go       # Commande CLI create
 ├── Makefile
 ├── go.mod
 └── go.sum
