@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -20,6 +21,7 @@ const (
 	modeFilter
 	modeCreate
 	modeDelete
+	modeConnect
 )
 
 type toastKind int
@@ -48,8 +50,29 @@ type agentAddFinishedMsg struct {
 	err     error
 }
 
+type sshSessionFinishedMsg struct {
+	keyName string
+	label   string
+	err     error
+}
+
 type clearToastMsg struct {
 	id int
+}
+
+type layoutGeometry struct {
+	sideBySide  bool
+	headerH     int
+	bodyH       int
+	leftOuterW  int
+	rightOuterW int
+	leftInnerW  int
+	leftInnerH  int
+	rightInnerW int
+	rightInnerH int
+	listStartY  int // ligne Y absolue du premier élément de la liste
+	detailX     int // colonne X absolue du début du panneau détail
+	detailY     int // ligne Y absolue du début du panneau détail
 }
 
 type model struct {
@@ -62,7 +85,9 @@ type model struct {
 	cursor      int
 	listOffset  int
 	filterInput textinput.Model
+	detailVP    viewport.Model
 	wizard      createWizard
+	connect     connectModal
 	deleteYes   bool
 	toast       string
 	toastKind   toastKind
@@ -70,10 +95,10 @@ type model struct {
 	busy        bool
 }
 
-// Run lance l'interface interactive plein écran Bubble Tea.
+// Run lance l'interface interactive plein écran Bubble Tea avec support souris.
 func Run() error {
 	m := initialModel()
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
 }
@@ -84,9 +109,12 @@ func initialModel() model {
 	fi.Prompt = "/ "
 	fi.CharLimit = 64
 
+	vp := viewport.New(40, 20)
+
 	return model{
 		mode:        modeBrowse,
 		filterInput: fi,
+		detailVP:    vp,
 	}
 }
 
@@ -121,6 +149,57 @@ func (m *model) setToast(kind toastKind, msg string) tea.Cmd {
 	return tea.Tick(4*time.Second, func(time.Time) tea.Msg {
 		return clearToastMsg{id: id}
 	})
+}
+
+func (m model) computeLayout() layoutGeometry {
+	headerH := 1
+	footerH := 1
+	if m.toastKind != toastNone && m.toast != "" {
+		footerH = 2
+	}
+
+	bodyH := m.height - headerH - footerH - 2
+	if bodyH < 8 {
+		bodyH = 8
+	}
+
+	if m.width >= 82 {
+		leftOuterW := max(28, min(38, m.width*34/100))
+		rightOuterW := max(30, m.width-leftOuterW-1)
+		return layoutGeometry{
+			sideBySide:  true,
+			headerH:     headerH,
+			bodyH:       bodyH,
+			leftOuterW:  leftOuterW,
+			rightOuterW: rightOuterW,
+			leftInnerW:  leftOuterW - 2,
+			leftInnerH:  bodyH,
+			rightInnerW: rightOuterW - 2,
+			rightInnerH: bodyH,
+			// header(1) + top border(1) + titre(1) + filtre(1) + séparateur(1) = 5
+			listStartY: headerH + 4,
+			detailX:    leftOuterW + 1,
+			detailY:    headerH,
+		}
+	}
+
+	topH := max(6, bodyH/2)
+	botH := max(6, bodyH-topH)
+	outerW := max(30, m.width)
+	return layoutGeometry{
+		sideBySide:  false,
+		headerH:     headerH,
+		bodyH:       bodyH,
+		leftOuterW:  outerW,
+		rightOuterW: outerW,
+		leftInnerW:  outerW - 2,
+		leftInnerH:  topH,
+		rightInnerW: outerW - 2,
+		rightInnerH: botH,
+		listStartY:  headerH + 4,
+		detailX:     0,
+		detailY:     headerH + topH + 2,
+	}
 }
 
 func (m *model) applyFilter(preserveName string) {
@@ -172,12 +251,13 @@ func (m model) selectedKey() (sshkeys.KeyInfo, bool) {
 	return m.keys[m.filtered[m.cursor]], true
 }
 
-func (m *model) listVisibleRows() int {
-	h := m.height - 9
-	if h < 4 {
-		return 4
+func (m model) listVisibleRows() int {
+	g := m.computeLayout()
+	rows := g.leftInnerH - 4
+	if rows < 2 {
+		return 2
 	}
-	return h
+	return rows
 }
 
 func (m *model) ensureCursorVisible() {
@@ -193,12 +273,30 @@ func (m *model) ensureCursorVisible() {
 	}
 }
 
+func (m *model) syncDetailViewport(resetTop bool) {
+	if m.width == 0 || m.height == 0 {
+		return
+	}
+	g := m.computeLayout()
+	contentW := max(20, g.rightInnerW-2)
+	// Réserve 2 lignes pour l'en-tête fixe du panneau détail (titre + séparateur)
+	vpH := max(3, g.rightInnerH-2)
+
+	m.detailVP.Width = contentW
+	m.detailVP.Height = vpH
+	m.detailVP.SetContent(m.buildDetailBody(contentW))
+	if resetTop {
+		m.detailVP.GotoTop()
+	}
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
 		m.ensureCursorVisible()
+		m.syncDetailViewport(false)
 		return m, nil
 
 	case keysLoadedMsg:
@@ -215,6 +313,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.keys = msg.keys
 		m.sshDir = msg.sshDir
 		m.applyFilter(preserve)
+		m.syncDetailViewport(msg.selectName != "")
 		return m, nil
 
 	case keyCreatedMsg:
@@ -242,20 +341,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setToast(toastSuccess, fmt.Sprintf("✓ Clé %s chargée dans ssh-agent", msg.keyName)),
 		)
 
+	case sshSessionFinishedMsg:
+		if msg.err != nil {
+			return m, tea.Batch(
+				loadKeysCmd(msg.keyName),
+				m.setToast(toastInfo, fmt.Sprintf("Session SSH (%s) fermée (%v)", msg.label, msg.err)),
+			)
+		}
+		return m, tea.Batch(
+			loadKeysCmd(msg.keyName),
+			m.setToast(toastSuccess, fmt.Sprintf("✓ Session SSH (%s) terminée", msg.label)),
+		)
+
 	case clearToastMsg:
 		if msg.id == m.toastID {
 			m.toast = ""
 			m.toastKind = toastNone
+			m.syncDetailViewport(false)
 		}
 		return m, nil
 	}
 
-	// Gestion par mode
 	switch m.mode {
 	case modeCreate:
 		return m.updateCreate(msg)
 	case modeDelete:
 		return m.updateDelete(msg)
+	case modeConnect:
+		return m.updateConnect(msg)
 	case modeFilter:
 		return m.updateFilter(msg)
 	default:
@@ -264,6 +377,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return m.handleBrowseMouse(mouseMsg)
+	}
+
 	keyMsg, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
@@ -277,6 +394,7 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cursor > 0 {
 			m.cursor--
 			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
 		}
 		return m, nil
 
@@ -284,19 +402,31 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cursor < len(m.filtered)-1 {
 			m.cursor++
 			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
 		}
 		return m, nil
 
 	case "g", "home":
 		m.cursor = 0
 		m.ensureCursorVisible()
+		m.syncDetailViewport(true)
 		return m, nil
 
 	case "G", "end":
 		if len(m.filtered) > 0 {
 			m.cursor = len(m.filtered) - 1
 			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
 		}
+		return m, nil
+
+	// Scroll du panneau de détails
+	case "J", "pgdown", "ctrl+d":
+		m.detailVP.LineDown(3)
+		return m, nil
+
+	case "K", "pgup", "ctrl+u":
+		m.detailVP.LineUp(3)
 		return m, nil
 
 	case "/":
@@ -312,6 +442,7 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.filterInput.SetValue("")
 			m.applyFilter(curName)
+			m.syncDetailViewport(true)
 		}
 		return m, nil
 
@@ -335,6 +466,36 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.setToast(toastSuccess, fmt.Sprintf("✓ Clé publique %s copiée dans le presse-papiers !", k.Name))
 
+	case "p":
+		k, ok := m.selectedKey()
+		if !ok {
+			return m, nil
+		}
+		changed, err := sshkeys.FixPermissions(k)
+		if err != nil {
+			return m, m.setToast(toastError, err.Error())
+		}
+		if !changed {
+			return m, m.setToast(toastInfo, fmt.Sprintf("Permissions de %s déjà conformes (0600 / 0644)", k.Name))
+		}
+		msgTxt := fmt.Sprintf("✓ Permissions corrigées pour %s (pub 0644)", k.Name)
+		if k.HasPrivate {
+			msgTxt = fmt.Sprintf("✓ Permissions corrigées pour %s (privée 0600, pub 0644)", k.Name)
+		}
+		return m, tea.Batch(
+			loadKeysCmd(k.Name),
+			m.setToast(toastSuccess, msgTxt),
+		)
+
+	case "s", "enter":
+		k, ok := m.selectedKey()
+		if !ok {
+			return m, nil
+		}
+		m.connect = newConnectModal(k)
+		m.mode = modeConnect
+		return m, m.connect.focusCurrent()
+
 	case "a":
 		k, ok := m.selectedKey()
 		if !ok {
@@ -355,7 +516,6 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !k.HasPrivate {
 			return m, m.setToast(toastError, "Clé privée absente : impossible de charger dans ssh-agent")
 		}
-		// ExecProcess libère momentanément le terminal pour une éventuelle demande de passphrase.
 		cmd := sshkeys.AddToAgentCmd(k.PrivPath)
 		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 			return agentAddFinishedMsg{keyName: k.Name, err: err}
@@ -378,6 +538,58 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m model) handleBrowseMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	g := m.computeLayout()
+
+	inDetailPane := false
+	if g.sideBySide {
+		inDetailPane = msg.X >= g.detailX
+	} else {
+		inDetailPane = msg.Y >= g.detailY
+	}
+
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if inDetailPane {
+			m.detailVP.LineUp(3)
+		} else if m.cursor > 0 {
+			m.cursor--
+			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
+		}
+		return m, nil
+
+	case tea.MouseButtonWheelDown:
+		if inDetailPane {
+			m.detailVP.LineDown(3)
+		} else if m.cursor < len(m.filtered)-1 {
+			m.cursor++
+			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
+		}
+		return m, nil
+
+	case tea.MouseButtonLeft:
+		if msg.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		if !inDetailPane {
+			row := msg.Y - g.listStartY
+			if row >= 0 && row < m.listVisibleRows() {
+				idx := m.listOffset + row
+				if idx >= 0 && idx < len(m.filtered) && idx != m.cursor {
+					m.cursor = idx
+					m.ensureCursorVisible()
+					m.syncDetailViewport(true)
+				}
+			}
+		}
+		return m, nil
+	}
+
+	return m, nil
+}
+
 func (m model) updateFilter(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if keyMsg, ok := msg.(tea.KeyMsg); ok {
 		switch keyMsg.String() {
@@ -392,6 +604,7 @@ func (m model) updateFilter(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filterInput.Blur()
 			m.mode = modeBrowse
 			m.applyFilter("")
+			m.syncDetailViewport(true)
 			return m, nil
 		}
 	}
@@ -399,6 +612,7 @@ func (m model) updateFilter(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.filterInput, cmd = m.filterInput.Update(msg)
 	m.applyFilter("")
+	m.syncDetailViewport(true)
 	return m, cmd
 }
 
@@ -418,6 +632,31 @@ func (m model) updateCreate(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if submitted {
 		m.busy = true
 		return m, createKeyCmd(m.wizard.options())
+	}
+	return m, cmd
+}
+
+func (m model) updateConnect(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	cmd, cancelled, launch := m.connect.update(msg)
+	if cancelled {
+		m.mode = modeBrowse
+		return m, nil
+	}
+	if launch != nil {
+		m.mode = modeBrowse
+		keyName := m.connect.key.Name
+		label := launch.label
+		return m, tea.ExecProcess(launch.cmd, func(err error) tea.Msg {
+			return sshSessionFinishedMsg{
+				keyName: keyName,
+				label:   label,
+				err:     err,
+			}
+		})
 	}
 	return m, cmd
 }
@@ -480,6 +719,11 @@ func (m model) View() string {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
 	}
 
+	if m.mode == modeConnect {
+		modal := m.connect.view(m.width)
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
+	}
+
 	if m.mode == modeDelete {
 		modal := m.renderDeleteModal()
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
@@ -487,27 +731,16 @@ func (m model) View() string {
 
 	header := m.renderHeader()
 	footer := m.renderFooter()
-
-	// Hauteur disponible pour les panneaux centraux
-	bodyHeight := m.height - lipgloss.Height(header) - lipgloss.Height(footer) - 2
-	if bodyHeight < 8 {
-		bodyHeight = 8
-	}
+	g := m.computeLayout()
 
 	var body string
-	if m.width >= 82 {
-		leftOuterW := max(28, min(38, m.width*34/100))
-		rightOuterW := m.width - leftOuterW - 1
-
-		leftPane := m.renderListPane(leftOuterW-2, bodyHeight)
-		rightPane := m.renderDetailPane(rightOuterW-2, bodyHeight)
+	if g.sideBySide {
+		leftPane := m.renderListPane(g.leftInnerW, g.leftInnerH)
+		rightPane := m.renderDetailPane(g.rightInnerW, g.rightInnerH)
 		body = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, " ", rightPane)
 	} else {
-		// Terminal étroit : empile la liste au-dessus et le détail en dessous
-		topH := max(6, bodyHeight/2)
-		botH := max(6, bodyHeight-topH)
-		leftPane := m.renderListPane(m.width-2, topH)
-		rightPane := m.renderDetailPane(m.width-2, botH)
+		leftPane := m.renderListPane(g.leftInnerW, g.leftInnerH)
+		rightPane := m.renderDetailPane(g.rightInnerW, g.rightInnerH)
 		body = lipgloss.JoinVertical(lipgloss.Left, leftPane, rightPane)
 	}
 
@@ -539,7 +772,7 @@ func (m model) renderHeader() string {
 }
 
 func (m model) renderListPane(innerW, innerH int) string {
-	contentW := max(10, innerW-2) // padding horizontal = 1 de chaque côté
+	contentW := max(10, innerW-2)
 	var b strings.Builder
 
 	title := sectionTitleStyle.Render("Clés SSH")
@@ -548,7 +781,6 @@ func (m model) renderListPane(innerW, innerH int) string {
 	}
 	b.WriteString(title + "\n")
 
-	// Barre de filtre
 	if m.mode == modeFilter || m.filterInput.Value() != "" {
 		m.filterInput.Width = max(8, contentW-4)
 		b.WriteString(m.filterInput.View() + "\n")
@@ -585,13 +817,12 @@ func (m model) renderListPane(innerW, innerH int) string {
 			if !k.HasPrivate {
 				warnIcon = " " + dangerStyle.Render("✗")
 				warnLen = 2
-			} else if k.PrivInsecure {
+			} else if k.NeedsPermFix() {
 				warnIcon = " " + warningStyle.Render("!")
 				warnLen = 2
 			}
 
 			typeTag := k.ShortType
-			// Espace réservé : cursor(2) + agentDot(1) + space(1) + name + space(1) + typeTag + warnLen
 			availName := contentW - 5 - utf8.RuneCountInString(typeTag) - warnLen
 			if availName < 6 {
 				availName = 6
@@ -634,13 +865,35 @@ func (m model) renderDetailPane(innerW, innerH int) string {
 		return paneStyle.Width(innerW).Height(innerH).Render(empty)
 	}
 
+	// En-tête fixe du panneau détail + indicateur de scroll si le contenu déborde
+	scrollBadge := ""
+	if m.detailVP.TotalLineCount() > m.detailVP.Height {
+		pct := int(m.detailVP.ScrollPercent() * 100)
+		scrollBadge = mutedStyle.Render(fmt.Sprintf("↕ %d%%", pct))
+	}
+
+	titleLeft := hostNameStyle.Render(k.Name) + "  " + mutedStyle.Render(truncate(k.PubPath, max(12, contentW-utf8.RuneCountInString(k.Name)-12)))
+	headerLine := titleLeft
+	if scrollBadge != "" {
+		gap := max(1, contentW-lipgloss.Width(titleLeft)-lipgloss.Width(scrollBadge))
+		headerLine = titleLeft + strings.Repeat(" ", gap) + scrollBadge
+	}
+
 	var b strings.Builder
-
-	// Titre clé
-	b.WriteString(hostNameStyle.Render(k.Name) + "  " + mutedStyle.Render(k.PubPath) + "\n")
+	b.WriteString(headerLine + "\n")
 	b.WriteString(mutedStyle.Render(strings.Repeat("─", contentW)) + "\n")
+	b.WriteString(m.detailVP.View())
 
-	// Métadonnées
+	return paneStyle.Width(innerW).Height(innerH).Render(b.String())
+}
+
+func (m model) buildDetailBody(contentW int) string {
+	k, ok := m.selectedKey()
+	if !ok {
+		return ""
+	}
+
+	var b strings.Builder
 	maxValW := max(12, contentW-14)
 
 	commentVal := truncate(k.Comment, maxValW)
@@ -648,10 +901,15 @@ func (m model) renderDetailPane(innerW, innerH int) string {
 		commentVal = mutedStyle.Render("(aucun)")
 	}
 
+	pubPermStr := mutedStyle.Render(fmt.Sprintf("%04o", k.PubPerm))
+	if k.PubPerm != 0o644 {
+		pubPermStr = warningStyle.Render(fmt.Sprintf("%04o (recommandé : 0644 · p pour corriger)", k.PubPerm))
+	}
+
 	privVal := dangerStyle.Render("✗ absente")
 	if k.HasPrivate {
-		if k.PrivInsecure {
-			privVal = warningStyle.Render(fmt.Sprintf("! présente (%04o - recommandé : 0600)", k.PrivPerm))
+		if k.PrivPerm != 0o600 {
+			privVal = warningStyle.Render(fmt.Sprintf("! présente (%04o · p pour corriger -> 0600)", k.PrivPerm))
 		} else {
 			privVal = successStyle.Render(fmt.Sprintf("✓ présente (%04o)", k.PrivPerm))
 		}
@@ -668,7 +926,7 @@ func (m model) renderDetailPane(innerW, innerH int) string {
 	b.WriteString(labelStyle.Render("Type") + keyTypeBadgeStyle.Render(k.Type) + "\n")
 	b.WriteString(labelStyle.Render("Commentaire") + commentVal + "\n")
 	b.WriteString(labelStyle.Render("Empreinte") + fingerprintStyle.Render(truncate(k.Fingerprint, maxValW)) + "\n")
-	b.WriteString(labelStyle.Render("Permissions") + mutedStyle.Render(fmt.Sprintf("%04o", k.PubPerm)) + "\n")
+	b.WriteString(labelStyle.Render("Permissions") + pubPermStr + "\n")
 	b.WriteString(labelStyle.Render("Modifiée le") + mutedStyle.Render(k.ModTime.Format("2006-01-02 15:04:05")) + "\n")
 	b.WriteString(labelStyle.Render("Clé privée") + privVal + "\n")
 	b.WriteString(labelStyle.Render("Agent SSH") + agentVal + "\n")
@@ -680,7 +938,7 @@ func (m model) renderDetailPane(innerW, innerH int) string {
 	} else if len(k.ConfigUsages) == 0 {
 		b.WriteString(" " + mutedStyle.Render("(aucun hôte configuré)") + "\n")
 	} else {
-		b.WriteString(mutedStyle.Render(fmt.Sprintf(" (%d)", len(k.ConfigUsages))) + "\n")
+		b.WriteString(mutedStyle.Render(fmt.Sprintf(" (%d · Entrée/s pour SSH)", len(k.ConfigUsages))) + "\n")
 		mainConfig := filepath.Join(m.sshDir, "config")
 		for _, u := range k.ConfigUsages {
 			target := formatTarget(u.User, u.HostName, u.Port)
@@ -695,17 +953,13 @@ func (m model) renderDetailPane(innerW, innerH int) string {
 		}
 	}
 
-	// Aperçu clé publique (si assez de hauteur)
-	usedLines := strings.Count(b.String(), "\n")
-	if innerH-usedLines >= 5 {
-		b.WriteString("\n" + sectionTitleStyle.Render("Clé publique") + " " + mutedStyle.Render("(c pour copier)") + "\n")
-		wrapW := max(20, contentW-4)
-		maxPubLines := max(2, innerH-usedLines-4)
-		wrapped := wrapText(k.RawPub, wrapW, maxPubLines)
-		b.WriteString(pubKeyBoxStyle.Width(contentW - 2).Render(wrapped))
-	}
+	// Clé publique complète (scrollable grâce au viewport !)
+	b.WriteString("\n" + sectionTitleStyle.Render("Clé publique") + " " + mutedStyle.Render("(c pour copier)") + "\n")
+	wrapW := max(20, contentW-4)
+	wrapped := wrapAllText(k.RawPub, wrapW)
+	b.WriteString(pubKeyBoxStyle.Width(contentW - 2).Render(wrapped))
 
-	return paneStyle.Width(innerW).Height(innerH).Render(b.String())
+	return b.String()
 }
 
 func (m model) renderDeleteModal() string {
@@ -756,22 +1010,28 @@ func (m model) renderFooter() string {
 			helpPair("Esc", "effacer"),
 		}, "  ")
 	} else {
-		agentLabel := "agent ±"
+		agentLabel := "agent"
+		permPair := helpPair("p", "perms")
 		if k, ok := m.selectedKey(); ok {
 			if k.AgentStatus == sshkeys.AgentLoaded {
-				agentLabel = "décharger agent"
+				agentLabel = "décharger"
 			} else if k.HasPrivate {
-				agentLabel = "charger agent"
+				agentLabel = "charger"
+			}
+			if k.NeedsPermFix() {
+				permPair = warningStyle.Render("[p]") + " " + warningStyle.Render("fix perms")
 			}
 		}
 		help = strings.Join([]string{
 			helpPair("↑/↓", "naviguer"),
-			helpPair("/", "filtrer"),
+			helpPair("Entrée/s", "SSH"),
 			helpPair("c", "copier"),
 			helpPair("a", agentLabel),
+			permPair,
 			helpPair("n", "créer"),
-			helpPair("d", "supprimer"),
-			helpPair("r", "rafraîchir"),
+			helpPair("d", "suppr"),
+			helpPair("/", "filtrer"),
+			helpPair("J/K", "scroll"),
 			helpPair("q", "quitter"),
 		}, "  ")
 	}
@@ -811,20 +1071,16 @@ func truncate(s string, maxLen int) string {
 	return string(runes[:maxLen-1]) + "…"
 }
 
-func wrapText(s string, width, maxLines int) string {
+func wrapAllText(s string, width int) string {
 	if width <= 0 {
 		return s
 	}
 	runes := []rune(s)
 	var lines []string
-	for len(runes) > 0 && len(lines) < maxLines {
+	for len(runes) > 0 {
 		n := min(width, len(runes))
-		line := string(runes[:n])
+		lines = append(lines, string(runes[:n]))
 		runes = runes[n:]
-		if len(lines) == maxLines-1 && len(runes) > 0 && n > 1 {
-			line = string([]rune(line)[:n-1]) + "…"
-		}
-		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
 }

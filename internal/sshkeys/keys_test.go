@@ -49,6 +49,29 @@ func TestCreateListGetAndDelete(t *testing.T) {
 		t.Fatalf("ListAll inattendu: %+v", keys)
 	}
 
+	// Test FixPermissions sur une clé privée trop permissive
+	if err := os.Chmod(created.PrivPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Get("test_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.PrivInsecure || !reloaded.NeedsPermFix() {
+		t.Fatal("attendait PrivInsecure=true et NeedsPermFix=true")
+	}
+	changed, err := FixPermissions(*reloaded)
+	if err != nil || !changed {
+		t.Fatalf("FixPermissions a échoué: changed=%v err=%v", changed, err)
+	}
+	fixed, err := Get("test_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixed.PrivPerm != 0o600 || fixed.PubPerm != 0o644 || fixed.NeedsPermFix() {
+		t.Fatalf("permissions inattendues après fix: priv=%04o pub=%04o", fixed.PrivPerm, fixed.PubPerm)
+	}
+
 	if err := Delete(*created); err != nil {
 		t.Fatalf("Delete a échoué: %v", err)
 	}

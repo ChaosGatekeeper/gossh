@@ -29,10 +29,13 @@ Lance simplement `gossh` sans arguments :
 
 Raccourcis disponibles dans l'interface :
 
-- `↑` / `↓` (ou `j` / `k`) : naviguer dans les clés avec détail en direct (`~/.ssh/config` + Agent SSH)
+- `↑` / `↓` (ou `j` / `k` ou clic / molette souris) : naviguer dans les clés avec détail en direct (`~/.ssh/config` + Agent SSH)
+- `J` / `K` (ou `PgUp` / `PgDn` ou molette sur le panneau droit) : scroller dans le panneau de détails
+- `Entrée` ou `s` : lancer une session SSH directement (hôte `~/.ssh/config` ou saisie `user@host`)
 - `/` : filtrer en direct par nom, type, commentaire ou hôte
 - `c` : copier la clé publique dans le presse-papiers (`pbcopy`)
 - `a` : charger / décharger la clé dans `ssh-agent`
+- `p` : corriger les permissions en 1 touche (`0600` privée / `0644` publique)
 - `n` : créer une nouvelle clé (wizard : nom → algorithme → commentaire → passphrase)
 - `d` : supprimer la clé sélectionnée (avec confirmation)
 - `r` : rafraîchir la liste et l'agent SSH

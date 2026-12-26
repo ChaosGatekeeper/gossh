@@ -371,6 +371,101 @@ func AddToAgentCmd(privPath string) *exec.Cmd {
 	return exec.Command("ssh-add", privPath)
 }
 
+// ConnectTarget représente un hôte concret issu de ~/.ssh/config prêt pour `ssh <Alias>`.
+type ConnectTarget struct {
+	Alias    string
+	User     string
+	HostName string
+	Port     string
+	Source   string
+}
+
+// ConcreteHosts retourne les alias SSH concrets (sans jokers * / ? / !) associés à la clé.
+func (k KeyInfo) ConcreteHosts() []ConnectTarget {
+	seen := make(map[string]bool)
+	var targets []ConnectTarget
+	for _, u := range k.ConfigUsages {
+		for _, alias := range strings.Fields(u.Host) {
+			if strings.ContainsAny(alias, "*?!") || seen[alias] {
+				continue
+			}
+			seen[alias] = true
+			targets = append(targets, ConnectTarget{
+				Alias:    alias,
+				User:     u.User,
+				HostName: u.HostName,
+				Port:     u.Port,
+				Source:   u.Source,
+			})
+		}
+	}
+	return targets
+}
+
+// SSHConnectHostCmd prépare `ssh <alias>` en utilisant ~/.ssh/config.
+func SSHConnectHostCmd(alias string) *exec.Cmd {
+	return exec.Command("ssh", alias)
+}
+
+// SSHConnectDirectCmd prépare `ssh -i <privPath> -o IdentitiesOnly=yes [-p port] <target>`.
+func SSHConnectDirectCmd(privPath, target, port string) *exec.Cmd {
+	args := []string{"-i", privPath, "-o", "IdentitiesOnly=yes"}
+	if p := strings.TrimSpace(port); p != "" && p != "22" {
+		args = append(args, "-p", p)
+	}
+	args = append(args, strings.TrimSpace(target))
+	return exec.Command("ssh", args...)
+}
+
+// NeedsPermFix indique si la clé privée (!= 0600) ou publique (!= 0644) nécessite un chmod.
+func (k KeyInfo) NeedsPermFix() bool {
+	if k.HasPrivate && k.PrivPerm != 0o600 {
+		return true
+	}
+	return k.PubPerm != 0o644
+}
+
+// FixPermissions applique 0600 sur la clé privée (si présente) et 0644 sur la clé publique.
+// Retourne true si au moins un fichier a été modifié.
+func FixPermissions(k KeyInfo) (bool, error) {
+	sshDir, _, err := SSHDir()
+	if err != nil {
+		return false, err
+	}
+	cleanDir := filepath.Clean(sshDir) + string(os.PathSeparator)
+
+	chmodSafe := func(p string, current, want os.FileMode) (bool, error) {
+		clean := filepath.Clean(p)
+		if !strings.HasPrefix(clean, cleanDir) {
+			return false, fmt.Errorf("refus de chmod hors de %s : %s", sshDir, p)
+		}
+		if current == want {
+			return false, nil
+		}
+		if err := os.Chmod(clean, want); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+
+	changed := false
+	if k.HasPrivate {
+		c, err := chmodSafe(k.PrivPath, k.PrivPerm, 0o600)
+		if err != nil {
+			return changed, fmt.Errorf("chmod %s: %w", k.PrivPath, err)
+		}
+		changed = changed || c
+	}
+
+	c, err := chmodSafe(k.PubPath, k.PubPerm, 0o644)
+	if err != nil {
+		return changed, fmt.Errorf("chmod %s: %w", k.PubPath, err)
+	}
+	changed = changed || c
+
+	return changed, nil
+}
+
 // Delete supprime la clé publique et (si présente) la clé privée associée,
 // en vérifiant que les fichiers sont bien dans ~/.ssh.
 func Delete(k KeyInfo) error {
