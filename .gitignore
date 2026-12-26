@@ -1,0 +1,36 @@
+# Binaires & builds
+bin/
+dist/
+/gossh
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Tests, couverture & workspace Go
+*.test
+*.out
+coverage.html
+go.work
+go.work.sum
+
+# Clés SSH & secrets (sécurité)
+*.pem
+*.key
+*.pub
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+.env
+.env.*
+
+# Système & éditeurs
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
