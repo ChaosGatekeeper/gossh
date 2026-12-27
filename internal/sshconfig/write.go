@@ -9,17 +9,22 @@ import (
 	"strings"
 )
 
-// NewHostEntry décrit un nouveau bloc Host à ajouter dans ~/.ssh/config.
+// NewHostEntry décrit un bloc Host à ajouter ou mettre à jour dans ~/.ssh/config.
 type NewHostEntry struct {
 	Host         string
 	HostName     string
 	User         string
 	Port         string
 	IdentityFile string
+	ProxyJump    string
 }
 
-// Validate vérifie les champs d'un NewHostEntry.
+// Validate vérifie les champs d'un NewHostEntry (IdentityFile requis pour un ajout).
 func (e NewHostEntry) Validate() error {
+	return e.validate(true)
+}
+
+func (e NewHostEntry) validate(requireIdentity bool) error {
 	host := strings.TrimSpace(e.Host)
 	if host == "" {
 		return errors.New("l'alias Host est requis (ex: prod-api)")
@@ -43,7 +48,10 @@ func (e NewHostEntry) Validate() error {
 			return errors.New("port invalide (1-65535)")
 		}
 	}
-	if strings.TrimSpace(e.IdentityFile) == "" {
+	if pj := strings.TrimSpace(e.ProxyJump); strings.ContainsAny(pj, " \t\r\n") {
+		return errors.New("ProxyJump ne doit pas contenir d'espaces")
+	}
+	if requireIdentity && strings.TrimSpace(e.IdentityFile) == "" {
 		return errors.New("IdentityFile est requis")
 	}
 	return nil
@@ -60,12 +68,16 @@ func (e NewHostEntry) FormatBlock() string {
 	if p := strings.TrimSpace(e.Port); p != "" && p != "22" {
 		fmt.Fprintf(&b, "    Port %s\n", p)
 	}
-	idFile := strings.TrimSpace(e.IdentityFile)
-	if strings.ContainsAny(idFile, " \t") {
-		idFile = `"` + idFile + `"`
+	if pj := strings.TrimSpace(e.ProxyJump); pj != "" {
+		fmt.Fprintf(&b, "    ProxyJump %s\n", pj)
 	}
-	fmt.Fprintf(&b, "    IdentityFile %s\n", idFile)
-	b.WriteString("    IdentitiesOnly yes\n")
+	if idFile := strings.TrimSpace(e.IdentityFile); idFile != "" {
+		if strings.ContainsAny(idFile, " \t") {
+			idFile = `"` + idFile + `"`
+		}
+		fmt.Fprintf(&b, "    IdentityFile %s\n", idFile)
+		b.WriteString("    IdentitiesOnly yes\n")
+	}
 	return b.String()
 }
 
@@ -150,6 +162,81 @@ func DeleteHost(sshDir, hostPattern string) error {
 
 	var cleaned []string
 	for _, line := range kept {
+		if strings.TrimSpace(line) == "" && len(cleaned) > 0 && strings.TrimSpace(cleaned[len(cleaned)-1]) == "" {
+			continue
+		}
+		cleaned = append(cleaned, line)
+	}
+	res := strings.TrimLeft(strings.Join(cleaned, "\n"), "\n")
+	if res != "" && !strings.HasSuffix(res, "\n") {
+		res += "\n"
+	}
+
+	return os.WriteFile(configPath, []byte(res), 0o600)
+}
+
+// UpdateHost remplace sur place un bloc Host existant dans ~/.ssh/config en préservant l'ordre du fichier.
+func UpdateHost(sshDir, oldHostPattern string, updated NewHostEntry) error {
+	if err := updated.validate(false); err != nil {
+		return err
+	}
+
+	oldTarget := strings.TrimSpace(oldHostPattern)
+	newTarget := strings.TrimSpace(updated.Host)
+	if newTarget != oldTarget {
+		exists, err := HostExists(sshDir, newTarget)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return fmt.Errorf("l'hôte %q existe déjà dans ~/.ssh/config", newTarget)
+		}
+	}
+
+	configPath := filepath.Join(sshDir, "config")
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+
+	lines := strings.Split(string(data), "\n")
+	newBlockLines := strings.Split(strings.TrimRight(updated.FormatBlock(), "\n"), "\n")
+
+	var out []string
+	skipping := false
+	replaced := false
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			if key, val, ok := splitDirective(trimmed); ok {
+				low := strings.ToLower(key)
+				if low == "host" {
+					if !replaced && strings.TrimSpace(val) == oldTarget {
+						skipping = true
+						replaced = true
+						out = append(out, newBlockLines...)
+						out = append(out, "")
+						continue
+					}
+					skipping = false
+				} else if low == "match" {
+					skipping = false
+				}
+			}
+		}
+		if skipping {
+			continue
+		}
+		out = append(out, line)
+	}
+
+	if !replaced {
+		return fmt.Errorf("bloc Host %q introuvable dans ~/.ssh/config", oldTarget)
+	}
+
+	var cleaned []string
+	for _, line := range out {
 		if strings.TrimSpace(line) == "" && len(cleaned) > 0 && strings.TrimSpace(cleaned[len(cleaned)-1]) == "" {
 			continue
 		}

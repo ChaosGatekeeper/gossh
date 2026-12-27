@@ -151,8 +151,56 @@ func TestTUIWorkflow(t *testing.T) {
 		t.Fatalf("attendait 2 hôtes dans ~/.ssh/config, reçu %d", len(updated.(model).hosts))
 	}
 
-	// Bascule sur Vue Hôtes et supprime github-perso avec 'd' -> 'y'
+	// Bascule sur Vue Hôtes, édite github-perso ('e'), purge known_hosts ('x'), puis supprime ('d' -> 'y')
 	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyTab})
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if updated.(model).mode != modeAddHost || !updated.(model).addHost.isEditing() {
+		t.Fatalf("attendait modeAddHost en édition, reçu mode=%v", updated.(model).mode)
+	}
+	if !strings.Contains(updated.View(), "Éditer ~/.ssh/config") {
+		t.Fatalf("titre édition attendu:\n%s", updated.View())
+	}
+	// Modifie le ProxyJump (champ 5) et valide
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Host
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter}) // HostName
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter}) // User
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Port
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter}) // IdentityFile
+	updated = typeText(updated, "bastion-eu")
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Enregistre
+	updated, _ = updated.Update(loadDataCmd("", "github-perso")())
+	curHost, ok := updated.(model).selectedHost()
+	if !ok || curHost.ProxyJump != "bastion-eu" {
+		t.Fatalf("attendait ProxyJump=bastion-eu après édition, reçu %+v", curHost)
+	}
+
+	// Teste la purge known_hosts ('x') sur github.com
+	khPath := filepath.Join(home, ".ssh", "known_hosts")
+	_ = os.WriteFile(khPath, []byte("github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMbS/ewk1M3X6bqcgnx/AEH4gVQ8upTHeSxK9PyVxHGV\n"), 0o600)
+	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if !strings.Contains(updated.(model).toast, "purgé") {
+		t.Fatalf("attendait toast de purge known_hosts, reçu %q", updated.(model).toast)
+	}
+
+	// Teste aussi le bouton [x] dans testModal quand HostKeyFailed=true
+	tm := testModal{
+		key:         sshkeys.KeyInfo{Name: "github-perso"},
+		step:        testResultView,
+		lastTarget:  "github-perso",
+		lastHost:    "github.com",
+		lastIsAlias: true,
+		lastLabel:   "github-perso",
+		result:      sshkeys.TestResult{OK: false, HostKeyFailed: true, Summary: "Host key failed"},
+	}
+	if !strings.Contains(tm.view(100), "purger & retester") {
+		t.Fatalf("attendait suggestion purge dans testModal:\n%s", tm.view(100))
+	}
+	_ = os.WriteFile(khPath, []byte("github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMbS/ewk1M3X6bqcgnx/AEH4gVQ8upTHeSxK9PyVxHGV\n"), 0o600)
+	retestCmd, _ := tm.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if retestCmd == nil || tm.step != testRunning {
+		t.Fatal("attendait relance du test après purge [x] dans testModal")
+	}
+
 	updated, _ = updated.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 	if updated.(model).mode != modeDeleteHost {
 		t.Fatalf("attendait modeDeleteHost, reçu %v", updated.(model).mode)

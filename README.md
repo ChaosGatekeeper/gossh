@@ -26,12 +26,10 @@ make build
 
 ## Mise à jour & Désinstallation
 
-Pour mettre à jour `gossh` après un changement ou un `git pull` (le `PATH` déjà configuré n'est pas dupliqué) :
+Pour mettre à jour `gossh` en une seule commande (`git pull` + réinstallation globale, sans doublon dans le `PATH`) :
 
 ```sh
-git pull
-make install
-gossh --version
+make update
 ```
 
 Pour désinstaller le binaire global :
@@ -55,7 +53,7 @@ Raccourcis principaux :
 - `Tab` : basculer entre **Vue Clés** et **Vue Hôtes (`~/.ssh/config`)** (ou clic sur les onglets)
 - `↑` / `↓` (ou `j` / `k` ou clic / molette souris) : naviguer avec panneau de détails scrollable
 - `Entrée` (ou `Espace`) : ouvrir la **palette d'actions contextuelle** :
-  - **Connexion & Serveurs** : Session SSH (`s`), Tunnel Port Forwarding `-L` (`f`), Test rapide (`t`), Déploiement `ssh-copy-id` (`u`), Associer un hôte (`h`)
+  - **Connexion & Serveurs** : Session SSH (`s`), Tunnel Port Forwarding `-L` (`f`), Test rapide (`t`), Déploiement `ssh-copy-id` (`u`), Associer/Éditer un hôte (`h` / `e`), Purger `known_hosts` (`x`)
   - **Clé & Sécurité** : Copier `.pub` (`c`), Régénérer `.pub` orpheline (`g`), Agent SSH (`a`), Changer passphrase (`m`), Corriger permissions `0600/0644` (`p`)
   - **Zone Danger** : Supprimer clé / hôte (`d`) avec confirmation
 - `n` : créer une nouvelle clé (wizard complet + option `h` pour l'associer à un hôte) ou ajouter un hôte

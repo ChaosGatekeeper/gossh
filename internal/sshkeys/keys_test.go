@@ -376,3 +376,53 @@ func TestSSHCommandsClipboardAndAgent(t *testing.T) {
 		t.Errorf("attendait AgentNotLoaded après RemoveFromAgent, reçu %v", unloaded.AgentStatus)
 	}
 }
+
+func TestPurgeKnownHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sans known_hosts -> erreur claire
+	if _, err := PurgeKnownHost([]string{"10.0.0.42"}, "22"); err == nil {
+		t.Fatal("attendait erreur quand known_hosts est absent")
+	}
+
+	// Crée un known_hosts avec une entrée standard + une entrée port custom [host]:2222
+	kh := filepath.Join(sshDir, "known_hosts")
+	content := "10.0.0.42 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMbS/ewk1M3X6bqcgnx/AEH4gVQ8upTHeSxK9PyVxHGV\n" +
+		"[10.0.0.42]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMbS/ewk1M3X6bqcgnx/AEH4gVQ8upTHeSxK9PyVxHGV\n" +
+		"keep.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMbS/ewk1M3X6bqcgnx/AEH4gVQ8upTHeSxK9PyVxHGV\n"
+	if err := os.WriteFile(kh, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cible vide / wildcard -> erreur
+	if _, err := PurgeKnownHost([]string{"*"}, ""); err == nil {
+		t.Fatal("attendait erreur pour cible wildcard")
+	}
+
+	removed, err := PurgeKnownHost([]string{"ubuntu@10.0.0.42"}, "2222")
+	if err != nil {
+		t.Fatalf("PurgeKnownHost a échoué: %v", err)
+	}
+	if removed < 2 {
+		t.Fatalf("attendait 2 entrées purgées, reçu %d", removed)
+	}
+
+	after, err := os.ReadFile(kh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(after), "10.0.0.42") || !strings.Contains(string(after), "keep.example.com") {
+		t.Fatalf("contenu known_hosts inattendu après purge:\n%s", string(after))
+	}
+
+	// Second appel : aucune entrée trouvée -> removed=0, err=nil
+	removed, err = PurgeKnownHost([]string{"10.0.0.42"}, "2222")
+	if err != nil || removed != 0 {
+		t.Fatalf("second PurgeKnownHost attendu (0, nil), reçu (%d, %v)", removed, err)
+	}
+}

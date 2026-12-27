@@ -5,7 +5,7 @@ COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo "local")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 GOBIN   := $(shell go env GOPATH)/bin
 
-.PHONY: build run install uninstall test coverage fmt vet clean
+.PHONY: build run install update uninstall test coverage fmt vet clean
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -16,6 +16,15 @@ run:
 
 install:
 	@sh scripts/install.sh "$(VERSION)" "$(COMMIT)"
+
+update:
+	@if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then \
+		git pull --ff-only; \
+	else \
+		echo "ℹ Aucun remote suivi — mise à jour depuis la version locale"; \
+	fi
+	@$(MAKE) --no-print-directory install
+	@$(GOBIN)/$(BINARY) --version
 
 uninstall:
 	rm -f $(GOBIN)/$(BINARY)

@@ -30,6 +30,8 @@ const (
 	actionHostSSH
 	actionHostTunnel
 	actionHostTest
+	actionHostEdit
+	actionHostPurgeKnown
 	actionHostJumpKey
 	actionHostAdd
 	actionHostDelete
@@ -133,9 +135,19 @@ func newHostActionPalette(h sshconfig.HostEntry) actionPalette {
 		)
 	}
 
+	if h.InMainConfig && !h.IsWildcard {
+		items = append(items, paletteItem{
+			id: actionHostEdit, group: "CONFIGURATION", shortcut: "e", label: "Éditer cet hôte", hint: "~/.ssh/config",
+		})
+	}
 	if h.PrimaryKeyName != "" {
 		items = append(items, paletteItem{
 			id: actionHostJumpKey, group: "CONFIGURATION", shortcut: "g", label: "Voir la clé associée", hint: h.PrimaryKeyName,
+		})
+	}
+	if !h.IsWildcard {
+		items = append(items, paletteItem{
+			id: actionHostPurgeKnown, group: "CONFIGURATION", shortcut: "x", label: "Purger de known_hosts", hint: "ssh-keygen -R",
 		})
 	}
 	items = append(items, paletteItem{
@@ -302,6 +314,7 @@ func renderHelpModal(maxWidth int) string {
 	b.WriteString(row("u / h", "Déployer (ssh-copy-id) / Associer un hôte"))
 	b.WriteString(row("c / a / m / p", "Copier / Agent / Passphrase / Fix permissions"))
 	b.WriteString(row("g", "Régénérer .pub (clé orpheline) ou aller vers la clé"))
+	b.WriteString(row("e / x", "Éditer un hôte / Purger de known_hosts (Vue Hôtes)"))
 	b.WriteString(row("n / d", "Créer (clé ou hôte) / Supprimer"))
 
 	b.WriteString("\n" + mutedStyle.Render(strings.Repeat("─", innerW)) + "\n")

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -129,10 +131,11 @@ func hasBinary(name string) bool {
 
 // TestResult représente le résultat d'un test rapide de connexion SSH.
 type TestResult struct {
-	OK       bool
-	Duration time.Duration
-	Summary  string
-	Details  string
+	OK            bool
+	HostKeyFailed bool
+	Duration      time.Duration
+	Summary       string
+	Details       string
 }
 
 // TestConnection effectue un test rapide et non-interactif (BatchMode=yes, timeout 8s).
@@ -191,12 +194,82 @@ func TestConnection(k KeyInfo, target, port string, isAlias bool) TestResult {
 		}
 	}
 
+	lowOut := strings.ToLower(output)
+	hostKeyErr := strings.Contains(lowOut, "host key verification failed") ||
+		strings.Contains(lowOut, "remote host identification has changed")
+
 	return TestResult{
-		OK:       false,
-		Duration: dur,
-		Summary:  summarizeSSHError(output, err),
-		Details:  cleanTestOutput(output),
+		OK:            false,
+		HostKeyFailed: hostKeyErr,
+		Duration:      dur,
+		Summary:       summarizeSSHError(output, err),
+		Details:       cleanTestOutput(output),
 	}
+}
+
+// PurgeKnownHost supprime les entrées correspondantes dans ~/.ssh/known_hosts via `ssh-keygen -R`.
+// Retourne le nombre de cibles effectivement nettoyées.
+func PurgeKnownHost(hosts []string, port string) (int, error) {
+	sshDir, _, err := SSHDir()
+	if err != nil {
+		return 0, err
+	}
+	knownPath := filepath.Join(sshDir, "known_hosts")
+	if _, err := os.Stat(knownPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, errors.New("fichier ~/.ssh/known_hosts absent")
+		}
+		return 0, err
+	}
+
+	seen := make(map[string]bool)
+	var targets []string
+	addTarget := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		targets = append(targets, t)
+	}
+
+	cleanPort := strings.TrimSpace(port)
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" || strings.ContainsAny(h, "*?! \t") {
+			continue
+		}
+		// Retire éventuel préfixe user@
+		if at := strings.LastIndex(h, "@"); at != -1 {
+			h = h[at+1:]
+		}
+		if cleanPort != "" && cleanPort != "22" {
+			addTarget(fmt.Sprintf("[%s]:%s", h, cleanPort))
+		}
+		addTarget(h)
+	}
+
+	if len(targets) == 0 {
+		return 0, errors.New("aucun nom d'hôte valide à purger")
+	}
+
+	removed := 0
+	for _, target := range targets {
+		cmd := exec.Command("ssh-keygen", "-R", target, "-f", knownPath)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg != "" {
+				return removed, fmt.Errorf("ssh-keygen -R %s: %s", target, msg)
+			}
+			return removed, fmt.Errorf("ssh-keygen -R %s: %w", target, err)
+		}
+		low := strings.ToLower(string(out))
+		if strings.Contains(low, "updated") || strings.Contains(low, "found") && !strings.Contains(low, "not found") {
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 func isNoShellAuthSuccess(output string) bool {

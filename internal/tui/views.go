@@ -474,6 +474,10 @@ func (m model) buildHostDetailBody(contentW int) string {
 		b.WriteString("  " + shortcutBadgeStyle.Render("[s]") + " " + mutedStyle.Render("ssh "+alias) + "\n")
 		b.WriteString("  " + shortcutBadgeStyle.Render("[f]") + " " + mutedStyle.Render("ssh -N -L <local>:localhost:<distant> "+alias) + "\n")
 		b.WriteString("  " + shortcutBadgeStyle.Render("[t]") + " " + mutedStyle.Render("Tester l'authentification SSH") + "\n")
+		if h.InMainConfig {
+			b.WriteString("  " + shortcutBadgeStyle.Render("[e]") + " " + mutedStyle.Render("Éditer ce bloc dans ~/.ssh/config") + "\n")
+		}
+		b.WriteString("  " + shortcutBadgeStyle.Render("[x]") + " " + mutedStyle.Render("Purger de ~/.ssh/known_hosts") + "\n")
 	} else {
 		b.WriteString("\n" + mutedStyle.Render("Bloc générique (wildcard) appliqué à plusieurs hôtes.") + "\n")
 	}

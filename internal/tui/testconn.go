@@ -35,6 +35,7 @@ type testModal struct {
 	targetInput textinput.Model
 	portInput   textinput.Model
 	lastTarget  string
+	lastHost    string // HostName réel (si connu via ~/.ssh/config) pour purge known_hosts
 	lastPort    string
 	lastIsAlias bool
 	lastLabel   string
@@ -73,11 +74,12 @@ func newTestModal(k sshkeys.KeyInfo) testModal {
 	}
 }
 
-func newTestModalForHost(alias string) (testModal, tea.Cmd) {
+func newTestModalForHost(alias, hostName, port string) (testModal, tea.Cmd) {
 	tm := testModal{
-		key: sshkeys.KeyInfo{Name: alias},
+		key:      sshkeys.KeyInfo{Name: alias},
+		lastHost: hostName,
 	}
-	cmd := tm.startTest(alias, "", true, alias)
+	cmd := tm.startTest(alias, port, true, alias)
 	return tm, cmd
 }
 
@@ -151,6 +153,19 @@ func (t *testModal) update(msg tea.Msg) (tea.Cmd, bool) {
 			switch keyMsg.String() {
 			case "r", "enter":
 				return t.startTest(t.lastTarget, t.lastPort, t.lastIsAlias, t.lastLabel), false
+			case "x":
+				if t.result.HostKeyFailed {
+					targets := []string{t.lastTarget}
+					if t.lastHost != "" {
+						targets = append(targets, t.lastHost)
+					}
+					if _, err := sshkeys.PurgeKnownHost(targets, t.lastPort); err != nil {
+						t.errMsg = err.Error()
+						return nil, false
+					}
+					t.errMsg = ""
+					return t.startTest(t.lastTarget, t.lastPort, t.lastIsAlias, t.lastLabel), false
+				}
 			case "q":
 				return nil, true
 			}
@@ -176,7 +191,8 @@ func (t *testModal) update(msg tea.Msg) (tea.Cmd, bool) {
 			case "enter":
 				if t.cursor < len(t.hosts) {
 					h := t.hosts[t.cursor]
-					return t.startTest(h.Alias, "", true, h.Alias), false
+					t.lastHost = h.HostName
+					return t.startTest(h.Alias, h.Port, true, h.Alias), false
 				}
 				t.step = testDirectInput
 				t.focusPort = false
@@ -264,7 +280,15 @@ func (t *testModal) view(maxWidth int) string {
 		if t.result.Details != "" {
 			b.WriteString("\n" + pubKeyBoxStyle.Width(modalW-8).Render(t.result.Details) + "\n")
 		}
-		b.WriteString("\n" + helpPair("r/Entrée", "retester") + "  " + helpPair("Esc", "retour"))
+		if t.errMsg != "" {
+			b.WriteString("\n" + dangerStyle.Render("✗ "+t.errMsg) + "\n")
+		}
+		if t.result.HostKeyFailed {
+			b.WriteString("\n" + warningStyle.Render("→ Empreinte hôte modifiée : appuie sur [x] pour purger known_hosts et retester") + "\n")
+			b.WriteString("\n" + helpPair("x", "purger & retester") + "  " + helpPair("r/Entrée", "retester") + "  " + helpPair("Esc", "retour"))
+		} else {
+			b.WriteString("\n" + helpPair("r/Entrée", "retester") + "  " + helpPair("Esc", "retour"))
+		}
 
 	case testPickHost:
 		b.WriteString(lipgloss.NewStyle().Bold(true).Render("Choisis un hôte à tester") + "\n")

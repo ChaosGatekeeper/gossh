@@ -184,6 +184,30 @@ func TestAddHostValidationAndDelete(t *testing.T) {
 		t.Fatalf("après DeleteHost attendu uniquement db-staging, reçu %+v (err=%v)", after, err)
 	}
 
+	// Test UpdateHost (sur place + renommage + ProxyJump)
+	if err := UpdateHost(sshDir, "db-staging", NewHostEntry{
+		Host:         "db-prod",
+		HostName:     "10.0.0.99",
+		User:         "postgres",
+		Port:         "2222",
+		ProxyJump:    "bastion",
+		IdentityFile: "~/.ssh/id_prod",
+	}); err != nil {
+		t.Fatalf("UpdateHost a échoué: %v", err)
+	}
+	updatedHosts, _, err := ListAllHosts(sshDir, home)
+	if err != nil || len(updatedHosts) != 1 {
+		t.Fatalf("ListAllHosts après UpdateHost inattendu: %+v (err=%v)", updatedHosts, err)
+	}
+	u := updatedHosts[0]
+	if u.Host != "db-prod" || u.HostName != "10.0.0.99" || u.User != "postgres" || u.Port != "2222" || u.ProxyJump != "bastion" {
+		t.Fatalf("hôte mis à jour inattendu: %+v", u)
+	}
+	// UpdateHost sur bloc introuvable -> erreur
+	if err := UpdateHost(sshDir, "inconnu", NewHostEntry{Host: "x", HostName: "1.2.3.4"}); err == nil {
+		t.Fatal("UpdateHost aurait dû échouer sur bloc introuvable")
+	}
+
 	// Teste expandPath avec "~" seul et unquote avec guillemets simples
 	if got := expandPath("~", sshDir, home); got != filepath.Clean(home) {
 		t.Errorf("expandPath(~) = %q, attendu %q", got, home)

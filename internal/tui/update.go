@@ -160,6 +160,10 @@ func directShortcutAction(tab activeTab, key string) keyActionID {
 		return actionHostTunnel
 	case "t":
 		return actionHostTest
+	case "e":
+		return actionHostEdit
+	case "x":
+		return actionHostPurgeKnown
 	case "g":
 		return actionHostJumpKey
 	case "d":
@@ -361,10 +365,43 @@ func (m model) executeAction(act keyActionID) (tea.Model, tea.Cmd) {
 		if !ok || h.IsWildcard {
 			return m, m.setToast(toastError, "Test impossible sur un bloc wildcard (*)")
 		}
-		tm, cmd := newTestModalForHost(h.FirstAlias())
+		tm, cmd := newTestModalForHost(h.FirstAlias(), h.HostName, h.Port)
 		m.testConn = tm
 		m.mode = modeTest
 		return m, cmd
+
+	case actionHostEdit:
+		h, ok := m.selectedHost()
+		if !ok {
+			return m, nil
+		}
+		if h.IsWildcard {
+			return m, m.setToast(toastError, "Édition simplifiée non disponible sur un bloc wildcard (*)")
+		}
+		if !h.InMainConfig {
+			return m, m.setToast(toastError, "Cet hôte vient d'un fichier Include (édition réservée à ~/.ssh/config)")
+		}
+		m.addHost = newEditHostModal(h, m.sshDir)
+		m.mode = modeAddHost
+		return m, m.addHost.focusCurrent()
+
+	case actionHostPurgeKnown:
+		h, ok := m.selectedHost()
+		if !ok || h.IsWildcard {
+			return m, m.setToast(toastError, "Purge known_hosts impossible sur un bloc wildcard (*)")
+		}
+		targets := []string{h.FirstAlias()}
+		if h.HostName != "" {
+			targets = append(targets, h.HostName)
+		}
+		removed, err := sshkeys.PurgeKnownHost(targets, h.Port)
+		if err != nil {
+			return m, m.setToast(toastError, err.Error())
+		}
+		if removed == 0 {
+			return m, m.setToast(toastInfo, fmt.Sprintf("Aucune entrée pour %s dans ~/.ssh/known_hosts", h.FirstAlias()))
+		}
+		return m, m.setToast(toastSuccess, fmt.Sprintf("✓ %s purgé de ~/.ssh/known_hosts (%d entrée(s))", h.FirstAlias(), removed))
 
 	case actionHostJumpKey:
 		h, ok := m.selectedHost()
@@ -575,15 +612,23 @@ func (m model) updateAddHost(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if entry != nil {
-		if err := sshconfig.AddHost(m.sshDir, *entry); err != nil {
+		var err error
+		toastMsg := ""
+		if m.addHost.isEditing() {
+			err = sshconfig.UpdateHost(m.sshDir, m.addHost.editingOldHost, *entry)
+			toastMsg = fmt.Sprintf("✓ Hôte %s mis à jour dans ~/.ssh/config", entry.Host)
+		} else {
+			err = sshconfig.AddHost(m.sshDir, *entry)
+			toastMsg = fmt.Sprintf("✓ Hôte %s ajouté à ~/.ssh/config", entry.Host)
+		}
+		if err != nil {
 			m.addHost.errMsg = err.Error()
 			return m, nil
 		}
-		alias := entry.Host
 		m.mode = modeBrowse
 		return m, tea.Batch(
-			loadDataCmd(m.addHost.keyName, alias),
-			m.setToast(toastSuccess, fmt.Sprintf("✓ Hôte %s ajouté à ~/.ssh/config", alias)),
+			loadDataCmd(m.addHost.keyName, entry.Host),
+			m.setToast(toastSuccess, toastMsg),
 		)
 	}
 	return m, cmd
