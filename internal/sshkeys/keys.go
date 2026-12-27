@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -194,7 +195,7 @@ func loadOrphanPrivateKey(privPath, sshDir, home string, agentOK bool) (*KeyInfo
 		ModTime:      info.ModTime(),
 		HasPrivate:   true,
 		PrivPerm:     perm,
-		PrivInsecure: perm&0o077 != 0,
+		PrivInsecure: runtime.GOOS != "windows" && perm&0o077 != 0,
 		Passphrase:   DetectPassphrase(privPath),
 		AgentStatus:  status,
 		ConfigUsages: usages,
@@ -242,7 +243,7 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 	if privInfo, err := os.Stat(privPath); err == nil {
 		hasPrivate = true
 		privPerm = privInfo.Mode().Perm()
-		privInsecure = privPerm&0o077 != 0
+		privInsecure = runtime.GOOS != "windows" && privPerm&0o077 != 0
 		passStatus = DetectPassphrase(privPath)
 	}
 
@@ -306,8 +307,8 @@ func ValidateKeyName(name string) error {
 	if name == "" {
 		return errors.New("le nom de la clé est requis")
 	}
-	if strings.ContainsAny(name, `/\ `) || name == "." || name == ".." {
-		return errors.New("le nom ne doit pas contenir d'espaces ni de séparateurs de chemin")
+	if strings.ContainsAny(name, `/\ :*?"<>|`) || name == "." || name == ".." {
+		return errors.New("le nom contient des caractères interdits (espaces, /, \\, :, *, ?, etc.)")
 	}
 
 	sshDir, _, err := SSHDir()
@@ -376,8 +377,11 @@ func Create(opts CreateOptions) (*KeyInfo, error) {
 	return Get(name)
 }
 
-// NeedsPermFix indique si la clé privée (!= 0600) ou publique (!= 0644) nécessite un chmod.
+// NeedsPermFix indique si la clé privée (!= 0600) ou publique (!= 0644) nécessite un chmod (POSIX uniquement).
 func (k KeyInfo) NeedsPermFix() bool {
+	if runtime.GOOS == "windows" {
+		return false
+	}
 	if k.HasPrivate && k.PrivPerm != 0o600 {
 		return true
 	}

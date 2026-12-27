@@ -2,30 +2,30 @@ package tui
 
 import "github.com/charmbracelet/lipgloss"
 
-// Palette inspirée de Mistral AI (dégradé flamme jaune -> ambre -> orange -> vermillon + tons chauds)
+// Palette exacte de ChaosGateKeeper (extraite du logo officiel : #FC4A00 + #FFFFFF + gris sombres neutres).
 var (
-	mistralYellow    = lipgloss.Color("#FFD800")
-	mistralAmber     = lipgloss.Color("#FFAF00")
-	mistralOrange    = lipgloss.Color("#FF8205")
-	mistralFlame     = lipgloss.Color("#FA500F")
-	mistralVermilion = lipgloss.Color("#E10500")
+	cgkOrange      = lipgloss.Color("#FC4A00")
+	cgkOrangeLight = lipgloss.Color("#FF6E2E")
+	cgkOrangeGlow  = lipgloss.Color("#FF9259")
+	cgkWhite       = lipgloss.Color("#FFFFFF")
+	cgkRed         = lipgloss.Color("#EF4444")
 
-	colorPrimary   = lipgloss.AdaptiveColor{Light: "#EA580C", Dark: "#FF8205"}
-	colorFlame     = lipgloss.AdaptiveColor{Light: "#DC2626", Dark: "#FA500F"}
-	colorAmber     = lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FFAF00"}
-	colorYellow    = lipgloss.AdaptiveColor{Light: "#A16207", Dark: "#FFD800"}
+	colorPrimary   = lipgloss.AdaptiveColor{Light: "#E04000", Dark: "#FC4A00"}
+	colorFlame     = lipgloss.AdaptiveColor{Light: "#C83700", Dark: "#FF6E2E"}
+	colorAmber     = lipgloss.AdaptiveColor{Light: "#D95300", Dark: "#FF9259"}
+	colorYellow    = lipgloss.AdaptiveColor{Light: "#18181B", Dark: "#FFFFFF"}
 	colorSuccess   = lipgloss.AdaptiveColor{Light: "#15803D", Dark: "#4ADE80"}
-	colorWarning   = lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#FFAF00"}
+	colorWarning   = lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#FBBF24"}
 	colorDanger    = lipgloss.AdaptiveColor{Light: "#DC2626", Dark: "#F87171"}
-	colorMuted     = lipgloss.AdaptiveColor{Light: "#78716C", Dark: "#A8A29E"}
-	colorBorder    = lipgloss.AdaptiveColor{Light: "#D6D3D1", Dark: "#44403C"}
-	colorHighlight = lipgloss.AdaptiveColor{Light: "#FFEDD5", Dark: "#292524"}
-	colorText      = lipgloss.AdaptiveColor{Light: "#1C1917", Dark: "#FAFAF9"}
+	colorMuted     = lipgloss.AdaptiveColor{Light: "#71717A", Dark: "#A1A1AA"}
+	colorBorder    = lipgloss.AdaptiveColor{Light: "#D4D4D8", Dark: "#3F3F46"}
+	colorHighlight = lipgloss.AdaptiveColor{Light: "#FFEDE5", Dark: "#27272A"}
+	colorText      = lipgloss.AdaptiveColor{Light: "#18181B", Dark: "#FAFAFA"}
 
 	appTitleStyle = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("#1C1917")).
-			Background(mistralOrange).
+			Foreground(cgkWhite).
+			Background(cgkOrange).
 			Padding(0, 1)
 
 	headerMetaStyle = lipgloss.NewStyle().
@@ -81,7 +81,7 @@ var (
 			Width(13)
 
 	fingerprintStyle = lipgloss.NewStyle().
-				Foreground(colorAmber)
+				Foreground(colorFlame)
 
 	hostNameStyle = lipgloss.NewStyle().
 			Bold(true).
@@ -110,28 +110,28 @@ var (
 
 	toastInfoStyle = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(colorAmber)
+			Foreground(colorFlame)
 
 	modalStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorFlame).
+			BorderForeground(colorPrimary).
 			Padding(1, 2)
 
 	dangerModalStyle = lipgloss.NewStyle().
 				Border(lipgloss.RoundedBorder()).
-				BorderForeground(mistralVermilion).
+				BorderForeground(cgkRed).
 				Padding(1, 2)
 
 	activeButtonStyle = lipgloss.NewStyle().
 				Bold(true).
-				Foreground(lipgloss.Color("#1C1917")).
-				Background(mistralOrange).
+				Foreground(cgkWhite).
+				Background(cgkOrange).
 				Padding(0, 2)
 
 	dangerButtonStyle = lipgloss.NewStyle().
 				Bold(true).
-				Foreground(lipgloss.Color("#FFFFFF")).
-				Background(mistralVermilion).
+				Foreground(cgkWhite).
+				Background(cgkRed).
 				Padding(0, 2)
 
 	inactiveButtonStyle = lipgloss.NewStyle().
@@ -140,12 +140,12 @@ var (
 
 	shortcutBadgeStyle = lipgloss.NewStyle().
 				Bold(true).
-				Foreground(colorFlame)
+				Foreground(colorPrimary)
 
 	activeTabStyle = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("#1C1917")).
-			Background(mistralAmber).
+			Foreground(cgkWhite).
+			Background(cgkOrange).
 			Padding(0, 1)
 
 	inactiveTabStyle = lipgloss.NewStyle().
@@ -153,12 +153,11 @@ var (
 				Padding(0, 1)
 )
 
-// renderMistralBrand affiche la barre signature dégradée Mistral + le badge gossh.
-func renderMistralBrand() string {
-	stripes := lipgloss.NewStyle().Foreground(mistralYellow).Render("▌") +
-		lipgloss.NewStyle().Foreground(mistralAmber).Render("▌") +
-		lipgloss.NewStyle().Foreground(mistralOrange).Render("▌") +
-		lipgloss.NewStyle().Foreground(mistralFlame).Render("▌") +
-		lipgloss.NewStyle().Foreground(mistralVermilion).Render("▌")
-	return stripes + " " + appTitleStyle.Render(" GOSSH ")
+// renderBrand affiche le badge GOSSH dans le style bicolore ChaosGateKeeper (GO blanc + SSH #FC4A00).
+func renderBrand() string {
+	mark := lipgloss.NewStyle().Foreground(colorYellow).Render("▌") +
+		lipgloss.NewStyle().Foreground(cgkOrange).Render("▌")
+	goPart := lipgloss.NewStyle().Bold(true).Foreground(colorYellow).Render("GO")
+	sshPart := lipgloss.NewStyle().Bold(true).Foreground(cgkOrange).Render("SSH")
+	return mark + " " + goPart + sshPart
 }

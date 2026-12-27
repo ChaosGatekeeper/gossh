@@ -298,7 +298,7 @@ func renderHelpModal(maxWidth int) string {
 	}
 
 	var b strings.Builder
-	b.WriteString(renderMistralBrand() + "  " + mutedStyle.Render("Raccourcis clavier") + "\n")
+	b.WriteString(renderBrand() + "  " + mutedStyle.Render("Raccourcis clavier") + "\n")
 	b.WriteString(mutedStyle.Render(strings.Repeat("─", innerW)) + "\n\n")
 
 	b.WriteString(sectionTitleStyle.Render("NAVIGATION") + "\n")

@@ -94,12 +94,14 @@ func SSHTunnelCmd(privPath, alias, directTarget, sshPort, localPort, remoteHost,
 	return exec.Command("ssh", args...)
 }
 
-// CopyToClipboard copie du texte dans le presse-papiers du système.
+// CopyToClipboard copie du texte dans le presse-papiers du système (macOS, Windows, Linux).
 func CopyToClipboard(text string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
 		cmd = exec.Command("pbcopy")
+	case "windows":
+		cmd = exec.Command("clip")
 	default:
 		switch {
 		case hasBinary("wl-copy"):
@@ -109,7 +111,7 @@ func CopyToClipboard(text string) error {
 		case hasBinary("xsel"):
 			cmd = exec.Command("xsel", "--clipboard", "--input")
 		default:
-			return errors.New("aucun outil de presse-papiers trouvé (pbcopy, wl-copy, xclip, xsel)")
+			return errors.New("aucun outil de presse-papiers trouvé (pbcopy, clip, wl-copy, xclip, xsel)")
 		}
 	}
 

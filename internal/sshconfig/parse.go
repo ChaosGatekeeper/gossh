@@ -298,7 +298,7 @@ func expandPath(p, sshDir, home string) string {
 	switch {
 	case p == "~":
 		p = home
-	case strings.HasPrefix(p, "~/"):
+	case strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`):
 		p = filepath.Join(home, p[2:])
 	case !filepath.IsAbs(p):
 		p = filepath.Join(sshDir, p)

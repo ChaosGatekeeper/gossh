@@ -23,6 +23,7 @@ type uiMode int
 
 const (
 	modeBrowse uiMode = iota
+	modeSplash
 	modeFilter
 	modeActions
 	modeHelp
@@ -123,6 +124,7 @@ type model struct {
 	hostOffset    int
 	filterInput   textinput.Model
 	detailVP      viewport.Model
+	splash        splashState
 	wizard        createWizard
 	palette       actionPalette
 	connect       connectModal
@@ -137,11 +139,17 @@ type model struct {
 	busy          bool
 }
 
-// Run lance l'interface interactive plein écran Bubble Tea avec support souris.
+// Run lance l'interface interactive plein écran Bubble Tea avec écran splash ChaosGateKeeper et support souris.
 func Run() error {
-	p := tea.NewProgram(initialModel(), tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(initialModelWithSplash(), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
+}
+
+func initialModelWithSplash() model {
+	m := initialModel()
+	m.mode = modeSplash
+	return m
 }
 
 func initialModel() model {
@@ -159,6 +167,9 @@ func initialModel() model {
 }
 
 func (m model) Init() tea.Cmd {
+	if m.mode == modeSplash {
+		return tea.Batch(loadDataCmd("", ""), splashTickCmd())
+	}
 	return loadDataCmd("", "")
 }
 
@@ -381,6 +392,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ensureCursorVisible()
 		m.syncDetailViewport(false)
 		return m, nil
+
+	case splashTickMsg:
+		if m.mode != modeSplash {
+			return m, nil
+		}
+		if m.splash.advance() {
+			m.mode = modeBrowse
+			m.syncDetailViewport(true)
+			return m, nil
+		}
+		return m, splashTickCmd()
 
 	case dataLoadedMsg:
 		return m.handleDataLoaded(msg)

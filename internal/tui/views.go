@@ -15,6 +15,10 @@ func (m model) View() string {
 		return "Chargement..."
 	}
 
+	if m.mode == modeSplash {
+		return m.splash.view(m.width, m.height)
+	}
+
 	if modal := m.renderActiveModal(); modal != "" {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
 	}
@@ -90,7 +94,7 @@ func (m model) renderHeader() string {
 		hostsTab = activeTabStyle.Render(hostsLabel)
 	}
 
-	line := renderMistralBrand() + "  " + keysTab + " " + hostsTab + "   " + headerMetaStyle.Render(m.sshDir)
+	line := renderBrand() + "  " + keysTab + " " + hostsTab + "   " + headerMetaStyle.Render(m.sshDir)
 	if loadedCount > 0 {
 		line += headerMetaStyle.Render(" · ") + headerBadgeGreen.Render(fmt.Sprintf("● %d agent", loadedCount))
 	}

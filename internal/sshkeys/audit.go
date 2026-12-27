@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -210,7 +211,7 @@ func BuildAudit(k *KeyInfo) AuditReport {
 	if !k.HasPrivate && k.HasPub {
 		add(HealthWarn, "Clé privée locale absente (clé publique seule)")
 	}
-	if k.HasPub && k.PubPerm != 0o644 {
+	if runtime.GOOS != "windows" && k.HasPub && k.PubPerm != 0o644 {
 		add(HealthWarn, fmt.Sprintf("Permissions .pub non standard (%04o, recommandé 0644)", k.PubPerm))
 	}
 

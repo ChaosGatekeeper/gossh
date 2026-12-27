@@ -10,6 +10,8 @@ import (
 
 func (m model) routeByMode(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.mode {
+	case modeSplash:
+		return m.updateSplash(msg)
 	case modeActions:
 		return m.updateActions(msg)
 	case modeHelp:
@@ -35,6 +37,26 @@ func (m model) routeByMode(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		return m.updateBrowse(msg)
 	}
+}
+
+func (m model) updateSplash(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		// Toute touche passe le splash instantanément
+		m.mode = modeBrowse
+		m.syncDetailViewport(true)
+		return m, nil
+	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionPress {
+			m.mode = modeBrowse
+			m.syncDetailViewport(true)
+		}
+		return m, nil
+	}
+	return m, nil
 }
 
 func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
