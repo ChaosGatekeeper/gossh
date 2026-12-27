@@ -5,9 +5,11 @@ CLI & TUI interactif en Go (thème Mistral AI) pour gérer ses clés SSH, ses h�
 ## Prérequis
 
 - Go 1.21+
-- `ssh`, `ssh-keygen`, `ssh-add`, `ssh-copy-id` (inclus sur macOS / Linux)
+- OpenSSH (`ssh`, `ssh-keygen`, `ssh-add` — inclus nativement sur macOS, Linux et Windows 10/11 ; `ssh-copy-id` optionnel pour le déploiement)
 
 ## Installation globale (automatique)
+
+**macOS / Linux :**
 
 ```sh
 # Installe gossh dans $(go env GOPATH)/bin et configure automatiquement ton PATH (zsh / bash / fish)
@@ -17,11 +19,18 @@ make install
 gossh --version
 ```
 
-Pour compiler localement uniquement :
+**Windows (PowerShell) :**
+
+```powershell
+.\scripts\install.ps1
+gossh --version
+```
+
+Pour compiler localement ou générer les binaires multi-plateformes (macOS, Linux, Windows) :
 
 ```sh
-make build
-./bin/gossh
+make build       # binaire local dans ./bin/gossh
+make build-all   # 6 binaires (darwin/linux/windows × amd64/arm64) dans ./dist/
 ```
 
 ## Mise à jour & Désinstallation
@@ -99,7 +108,8 @@ gossh --version
 │   ├── view/view.go           # Commande CLI view
 │   └── create/create.go       # Commande CLI create
 ├── scripts/
-│   └── install.sh             # Installation globale & configuration automatique du PATH
+│   ├── install.sh             # Installation globale & configuration automatique du PATH (macOS / Linux)
+│   └── install.ps1            # Installation globale & configuration automatique du PATH (Windows)
 ├── Makefile
 ├── go.mod
 └── go.sum
