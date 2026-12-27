@@ -7,23 +7,37 @@ CLI & TUI interactif en Go (thème Mistral AI) pour gérer ses clés SSH, ses h�
 - Go 1.21+
 - `ssh`, `ssh-keygen`, `ssh-add`, `ssh-copy-id` (inclus sur macOS / Linux)
 
-## Installation globale
+## Installation globale (automatique)
 
 ```sh
-# Installer globalement dans $(go env GOPATH)/bin/gossh
+# Installe gossh dans $(go env GOPATH)/bin et configure automatiquement ton PATH (zsh / bash / fish)
 make install
 
-# Vérifier
+# Recharge ton shell (ou ouvre un nouveau terminal) puis vérifie :
 gossh --version
 ```
-
-*(Si `gossh` n'est pas trouvé dans ton shell, ajoute `export PATH="$PATH:$(go env GOPATH)/bin"` dans `~/.zshrc`.)*
 
 Pour compiler localement uniquement :
 
 ```sh
 make build
 ./bin/gossh
+```
+
+## Mise à jour & Désinstallation
+
+Pour mettre à jour `gossh` après un changement ou un `git pull` (le `PATH` déjà configuré n'est pas dupliqué) :
+
+```sh
+git pull
+make install
+gossh --version
+```
+
+Pour désinstaller le binaire global :
+
+```sh
+make uninstall
 ```
 
 ## Utilisation
@@ -81,6 +95,8 @@ gossh --version
 │   ├── list/list.go           # Commande CLI list
 │   ├── view/view.go           # Commande CLI view
 │   └── create/create.go       # Commande CLI create
+├── scripts/
+│   └── install.sh             # Installation globale & configuration automatique du PATH
 ├── Makefile
 ├── go.mod
 └── go.sum

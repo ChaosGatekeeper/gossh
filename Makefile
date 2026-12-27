@@ -15,12 +15,7 @@ run:
 	go run .
 
 install:
-	go install -ldflags "$(LDFLAGS)" .
-	@echo "✓ $(BINARY) installé dans $(GOBIN)/$(BINARY)"
-	@case ":$$PATH:" in \
-		*":$(GOBIN):"*) echo "✓ $(GOBIN) est déjà dans ton PATH — lance simplement '$(BINARY)' !" ;; \
-		*) echo "! Ajoute $(GOBIN) à ton PATH dans ~/.zshrc : export PATH=\"\$$PATH:$(GOBIN)\"" ;; \
-	esac
+	@sh scripts/install.sh "$(VERSION)" "$(COMMIT)"
 
 uninstall:
 	rm -f $(GOBIN)/$(BINARY)
