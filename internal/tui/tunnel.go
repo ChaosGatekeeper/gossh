@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"gossh/internal/sshkeys"
 	"os/exec"
-	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -227,21 +226,6 @@ func (t *tunnelModal) update(msg tea.Msg) (tea.Cmd, bool, *tunnelLaunch) {
 		}
 	}
 	return nil, false, nil
-}
-
-func validatePort(s string, allowEmpty bool) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		if allowEmpty {
-			return "", nil
-		}
-		return "", fmt.Errorf("port requis")
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 1 || n > 65535 {
-		return "", fmt.Errorf("port invalide : %q (1-65535)", s)
-	}
-	return s, nil
 }
 
 func (t *tunnelModal) buildLaunch() (*tunnelLaunch, error) {

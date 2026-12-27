@@ -8,7 +8,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 type hostModal struct {
@@ -219,5 +218,3 @@ func (h *hostModal) view(maxWidth int) string {
 	b.WriteString("\n" + helpPair("Tab/↑↓", "champ") + "  " + helpPair("Entrée", enterDesc) + "  " + helpPair("Esc", "annuler"))
 	return modalStyle.Padding(1, 3).Width(modalW).Render(b.String())
 }
-
-var _ = lipgloss.NewStyle

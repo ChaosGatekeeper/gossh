@@ -18,8 +18,8 @@ var (
 	commit  = "local"
 )
 
-func main() {
-	cmd := &cli.Command{
+func newRootCommand() *cli.Command {
+	return &cli.Command{
 		Name:    "gossh",
 		Usage:   "gérer ses clés SSH simplement",
 		Version: fmt.Sprintf("%s (%s)", version, commit),
@@ -90,8 +90,10 @@ func main() {
 			},
 		},
 	}
+}
 
-	if err := cmd.Run(context.Background(), os.Args); err != nil {
+func main() {
+	if err := newRootCommand().Run(context.Background(), os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

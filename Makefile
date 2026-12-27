@@ -5,7 +5,7 @@ COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo "local")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 GOBIN   := $(shell go env GOPATH)/bin
 
-.PHONY: build run install uninstall test fmt vet clean
+.PHONY: build run install uninstall test coverage fmt vet clean
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -23,6 +23,11 @@ uninstall:
 
 test:
 	go test -v ./...
+
+coverage:
+	go test -coverprofile=coverage.out ./...
+	@go tool cover -func=coverage.out | tail -n 1
+	@rm -f coverage.out
 
 fmt:
 	gofmt -w .

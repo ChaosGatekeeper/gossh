@@ -257,23 +257,3 @@ func RegeneratePubKey(privPath string) (*KeyInfo, error) {
 	}
 	return Get(filepath.Base(cleanPriv))
 }
-
-// SSHTunnelCmd prépare `ssh -N -o ExitOnForwardFailure=yes -L <localPort>:<remoteHost>:<remotePort> ...`.
-func SSHTunnelCmd(privPath, alias, directTarget, sshPort, localPort, remoteHost, remotePort string) *exec.Cmd {
-	forwardSpec := fmt.Sprintf("%s:%s:%s", strings.TrimSpace(localPort), strings.TrimSpace(remoteHost), strings.TrimSpace(remotePort))
-	args := []string{"-N", "-o", "ExitOnForwardFailure=yes", "-L", forwardSpec}
-
-	if alias != "" {
-		args = append(args, strings.TrimSpace(alias))
-		return exec.Command("ssh", args...)
-	}
-
-	if privPath != "" {
-		args = append(args, "-i", privPath, "-o", "IdentitiesOnly=yes")
-	}
-	if p := strings.TrimSpace(sshPort); p != "" && p != "22" {
-		args = append(args, "-p", p)
-	}
-	args = append(args, strings.TrimSpace(directTarget))
-	return exec.Command("ssh", args...)
-}

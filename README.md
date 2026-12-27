@@ -88,10 +88,15 @@ gossh --version
 ├── main.go                    # Point d'entrée (TUI par défaut, --version et sous-commandes CLI)
 ├── internal/
 │   ├── sshkeys/
-│   │   ├── keys.go            # Cœur métier (lecture, création, agent, clipboard, deploy, test, suppression)
-│   │   └── audit.go           # Audit sécurité (passphrase, bits RSA, orphelines, regen .pub, tunnels)
-│   ├── sshconfig/config.go    # Lecture/écriture/suppression de ~/.ssh/config et directives Include
-│   ├── tui/                   # Interface Bubble Tea + Lip Gloss (thème Mistral AI, onglets, modals)
+│   │   ├── keys.go            # Découverte, création, permissions et suppression de clés SSH
+│   │   ├── agent.go           # Intégration ssh-agent (lecture, ajout, retrait)
+│   │   ├── remote.go          # SSH, ssh-copy-id, tunnels (-L), tests de connexion, presse-papiers
+│   │   └── audit.go           # Audit sécurité (passphrase, taille en bits, orphelines, regen .pub)
+│   ├── sshconfig/
+│   │   ├── parse.go           # Parseur unifié ~/.ssh/config et directives Include
+│   │   └── write.go           # Validation, ajout et suppression de blocs Host
+│   ├── termfmt/table.go       # Formatage CLI partagé (ANSI, bordures Unicode, alignement)
+│   ├── tui/                   # Interface Bubble Tea + Lip Gloss (tui, update, views, modals, styles)
 │   ├── list/list.go           # Commande CLI list
 │   ├── view/view.go           # Commande CLI view
 │   └── create/create.go       # Commande CLI create

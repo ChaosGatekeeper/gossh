@@ -3,13 +3,8 @@ package create
 import (
 	"fmt"
 	"gossh/internal/sshkeys"
+	"gossh/internal/termfmt"
 	"gossh/internal/view"
-)
-
-const (
-	reset = "\033[0m"
-	green = "\033[32m"
-	bold  = "\033[1m"
 )
 
 func CreateKey(opts sshkeys.CreateOptions) error {
@@ -17,6 +12,6 @@ func CreateKey(opts sshkeys.CreateOptions) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s%s✓ Clé %s créée avec succès !%s\n", bold, green, k.Name, reset)
+	fmt.Printf("%s%s✓ Clé %s créée avec succès !%s\n", termfmt.Bold, termfmt.Green, k.Name, termfmt.Reset)
 	return view.ViewKey(k.Name)
 }

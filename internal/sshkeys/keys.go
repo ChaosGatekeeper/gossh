@@ -1,7 +1,6 @@
 package sshkeys
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -10,18 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
-)
-
-type AgentStatus int
-
-const (
-	AgentUnavailable AgentStatus = iota
-	AgentNotLoaded
-	AgentLoaded
 )
 
 type Algorithm struct {
@@ -145,6 +135,30 @@ func ListAll() ([]KeyInfo, string, error) {
 	return keys, sshDir, nil
 }
 
+// Get charge une clé spécifique par son nom (avec ou sans .pub).
+func Get(name string) (*KeyInfo, error) {
+	sshDir, home, err := SSHDir()
+	if err != nil {
+		return nil, err
+	}
+
+	filename := strings.TrimSpace(name)
+	if !strings.HasSuffix(filename, ".pub") {
+		filename += ".pub"
+	}
+
+	pubPath := filepath.Join(sshDir, filename)
+	if _, err := os.Stat(pubPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("clé %q introuvable dans %s", filename, sshDir)
+		}
+		return nil, fmt.Errorf("accès à %s: %w", pubPath, err)
+	}
+
+	agentBlobs, agentOK := loadAgentBlobs()
+	return loadKey(pubPath, sshDir, home, agentBlobs, agentOK)
+}
+
 func isIgnoredSSHFile(name string) bool {
 	if strings.HasPrefix(name, ".") {
 		return true
@@ -190,30 +204,6 @@ func loadOrphanPrivateKey(privPath, sshDir, home string, agentOK bool) (*KeyInfo
 	return k, nil
 }
 
-// Get charge une clé spécifique par son nom (avec ou sans .pub).
-func Get(name string) (*KeyInfo, error) {
-	sshDir, home, err := SSHDir()
-	if err != nil {
-		return nil, err
-	}
-
-	filename := strings.TrimSpace(name)
-	if !strings.HasSuffix(filename, ".pub") {
-		filename += ".pub"
-	}
-
-	pubPath := filepath.Join(sshDir, filename)
-	if _, err := os.Stat(pubPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("clé %q introuvable dans %s", filename, sshDir)
-		}
-		return nil, fmt.Errorf("accès à %s: %w", pubPath, err)
-	}
-
-	agentBlobs, agentOK := loadAgentBlobs()
-	return loadKey(pubPath, sshDir, home, agentBlobs, agentOK)
-}
-
 func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK bool) (*KeyInfo, error) {
 	info, err := os.Stat(pubPath)
 	if err != nil {
@@ -227,11 +217,8 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 
 	rawPub := strings.TrimSpace(string(data))
 	fields := strings.Fields(rawPub)
-	keyType := "?"
-	keyBlob := ""
+	keyType, keyBlob, fingerprint, comment := "?", "", "?", ""
 	keyBits := 0
-	fingerprint := "?"
-	comment := ""
 
 	if len(fields) > 0 {
 		keyType = fields[0]
@@ -249,9 +236,8 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 	}
 
 	privPath := strings.TrimSuffix(pubPath, ".pub")
-	hasPrivate := false
+	hasPrivate, privInsecure := false, false
 	var privPerm os.FileMode
-	privInsecure := false
 	passStatus := PassphraseUnknown
 	if privInfo, err := os.Stat(privPath); err == nil {
 		hasPrivate = true
@@ -314,30 +300,9 @@ func shortKeyType(t string) string {
 	}
 }
 
-func loadAgentBlobs() (map[string]bool, bool) {
-	blobs := make(map[string]bool)
-	out, err := exec.Command("ssh-add", "-L").Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return blobs, true
-		}
-		return blobs, false
-	}
-
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 1 {
-			blobs[fields[1]] = true
-		}
-	}
-	return blobs, true
-}
-
 // ValidateKeyName vérifie que le nom de clé est sûr et n'existe pas déjà dans ~/.ssh.
 func ValidateKeyName(name string) error {
-	name = strings.TrimSpace(name)
-	name = strings.TrimSuffix(name, ".pub")
+	name = strings.TrimSuffix(strings.TrimSpace(name), ".pub")
 	if name == "" {
 		return errors.New("le nom de la clé est requis")
 	}
@@ -400,8 +365,7 @@ func Create(opts CreateOptions) (*KeyInfo, error) {
 		args = append(args, "-C", comment)
 	}
 
-	cmd := exec.Command("ssh-keygen", args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := exec.Command("ssh-keygen", args...).CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
 			return nil, fmt.Errorf("ssh-keygen: %s", msg)
@@ -410,227 +374,6 @@ func Create(opts CreateOptions) (*KeyInfo, error) {
 	}
 
 	return Get(name)
-}
-
-// CopyToClipboard copie du texte dans le presse-papiers du système.
-func CopyToClipboard(text string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("pbcopy")
-	default:
-		if _, err := exec.LookPath("wl-copy"); err == nil {
-			cmd = exec.Command("wl-copy")
-		} else if _, err := exec.LookPath("xclip"); err == nil {
-			cmd = exec.Command("xclip", "-selection", "clipboard")
-		} else if _, err := exec.LookPath("xsel"); err == nil {
-			cmd = exec.Command("xsel", "--clipboard", "--input")
-		} else {
-			return errors.New("aucun outil de presse-papiers trouvé (pbcopy, wl-copy, xclip, xsel)")
-		}
-	}
-
-	cmd.Stdin = strings.NewReader(text)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg != "" {
-			return fmt.Errorf("copie impossible: %s", msg)
-		}
-		return fmt.Errorf("copie impossible: %w", err)
-	}
-	return nil
-}
-
-// RemoveFromAgent décharge une clé de ssh-agent.
-func RemoveFromAgent(pubPath string) error {
-	cmd := exec.Command("ssh-add", "-d", pubPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg != "" {
-			return fmt.Errorf("ssh-add -d: %s", msg)
-		}
-		return fmt.Errorf("ssh-add -d: %w", err)
-	}
-	return nil
-}
-
-// AddToAgentCmd retourne la commande ssh-add prête à être exécutée (y compris interactivement via Bubble Tea).
-func AddToAgentCmd(privPath string) *exec.Cmd {
-	return exec.Command("ssh-add", privPath)
-}
-
-// ConnectTarget représente un hôte concret issu de ~/.ssh/config prêt pour `ssh <Alias>`.
-type ConnectTarget struct {
-	Alias    string
-	User     string
-	HostName string
-	Port     string
-	Source   string
-}
-
-// ConcreteHosts retourne les alias SSH concrets (sans jokers * / ? / !) associés à la clé.
-func (k KeyInfo) ConcreteHosts() []ConnectTarget {
-	seen := make(map[string]bool)
-	var targets []ConnectTarget
-	for _, u := range k.ConfigUsages {
-		for _, alias := range strings.Fields(u.Host) {
-			if strings.ContainsAny(alias, "*?!") || seen[alias] {
-				continue
-			}
-			seen[alias] = true
-			targets = append(targets, ConnectTarget{
-				Alias:    alias,
-				User:     u.User,
-				HostName: u.HostName,
-				Port:     u.Port,
-				Source:   u.Source,
-			})
-		}
-	}
-	return targets
-}
-
-// SSHConnectHostCmd prépare `ssh <alias>` en utilisant ~/.ssh/config.
-func SSHConnectHostCmd(alias string) *exec.Cmd {
-	return exec.Command("ssh", alias)
-}
-
-// SSHConnectDirectCmd prépare `ssh -i <privPath> -o IdentitiesOnly=yes [-p port] <target>`.
-func SSHConnectDirectCmd(privPath, target, port string) *exec.Cmd {
-	args := []string{"-i", privPath, "-o", "IdentitiesOnly=yes"}
-	if p := strings.TrimSpace(port); p != "" && p != "22" {
-		args = append(args, "-p", p)
-	}
-	args = append(args, strings.TrimSpace(target))
-	return exec.Command("ssh", args...)
-}
-
-// SSHCopyIDCmd prépare `ssh-copy-id -i <pubPath> [-p port] <target>`.
-func SSHCopyIDCmd(pubPath, target, port string) (*exec.Cmd, error) {
-	if _, err := exec.LookPath("ssh-copy-id"); err != nil {
-		return nil, errors.New("ssh-copy-id introuvable dans le PATH")
-	}
-	args := []string{"-i", pubPath}
-	if p := strings.TrimSpace(port); p != "" && p != "22" {
-		args = append(args, "-p", p)
-	}
-	args = append(args, strings.TrimSpace(target))
-	return exec.Command("ssh-copy-id", args...), nil
-}
-
-// TestResult représente le résultat d'un test rapide de connexion SSH.
-type TestResult struct {
-	OK       bool
-	Duration time.Duration
-	Summary  string
-	Details  string
-}
-
-// TestConnection effectue un test rapide et non-interactif (BatchMode=yes, timeout 8s).
-// Si isAlias est true, target est un alias de ~/.ssh/config ; sinon c'est user@host avec la clé privée.
-func TestConnection(k KeyInfo, target, port string, isAlias bool) TestResult {
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-
-	args := []string{
-		"-T",
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=6",
-		"-o", "StrictHostKeyChecking=accept-new",
-	}
-	if !isAlias {
-		if !k.HasPrivate {
-			return TestResult{
-				OK:      false,
-				Summary: "Clé privée absente",
-				Details: "Impossible de tester une connexion directe sans la clé privée locale.",
-			}
-		}
-		args = append(args, "-i", k.PrivPath, "-o", "IdentitiesOnly=yes")
-		if p := strings.TrimSpace(port); p != "" && p != "22" {
-			args = append(args, "-p", p)
-		}
-	}
-	args = append(args, strings.TrimSpace(target))
-
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	// Ferme stdin immédiatement pour qu'un shell distant se termine proprement après auth.
-	cmd.Stdin = strings.NewReader("")
-	outBytes, err := cmd.CombinedOutput()
-	dur := time.Since(start)
-	output := strings.TrimSpace(string(outBytes))
-
-	if ctx.Err() == context.DeadlineExceeded {
-		return TestResult{
-			OK:       false,
-			Duration: dur,
-			Summary:  "Délai dépassé (timeout 8s)",
-			Details:  output,
-		}
-	}
-
-	// GitHub, Bitbucket, Codeberg/Forgejo renvoient exit code 1 après une auth réussie sans shell.
-	if err == nil || isNoShellAuthSuccess(output) {
-		summary := "Connexion SSH réussie"
-		if err != nil {
-			summary = "Authentification SSH réussie (sans shell)"
-		}
-		return TestResult{
-			OK:       true,
-			Duration: dur,
-			Summary:  summary,
-			Details:  cleanTestOutput(output),
-		}
-	}
-
-	return TestResult{
-		OK:       false,
-		Duration: dur,
-		Summary:  summarizeSSHError(output, err),
-		Details:  cleanTestOutput(output),
-	}
-}
-
-func isNoShellAuthSuccess(output string) bool {
-	low := strings.ToLower(output)
-	return strings.Contains(low, "successfully authenticated") ||
-		strings.Contains(low, "authenticated via ssh key") ||
-		strings.Contains(low, "welcome to gitlab") ||
-		strings.Contains(low, "you have successfully authenticated")
-}
-
-func summarizeSSHError(output string, err error) string {
-	low := strings.ToLower(output)
-	switch {
-	case strings.Contains(low, "permission denied"):
-		return "Authentification refusée (clé non autorisée ou passphrase requise dans l'agent)"
-	case strings.Contains(low, "could not resolve hostname"):
-		return "Hôte introuvable (DNS)"
-	case strings.Contains(low, "connection refused"):
-		return "Connexion refusée (port fermé)"
-	case strings.Contains(low, "connection timed out"), strings.Contains(low, "operation timed out"):
-		return "Connexion expirée (serveur injoignable)"
-	case strings.Contains(low, "host key verification failed"):
-		return "Vérification de la clé hôte échouée (known_hosts)"
-	default:
-		return "Échec de connexion (" + err.Error() + ")"
-	}
-}
-
-func cleanTestOutput(output string) string {
-	var lines []string
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		lines = append(lines, line)
-	}
-	if len(lines) > 4 {
-		lines = lines[:4]
-	}
-	return strings.Join(lines, "\n")
 }
 
 // NeedsPermFix indique si la clé privée (!= 0600) ou publique (!= 0644) nécessite un chmod.
@@ -693,7 +436,6 @@ func Delete(k KeyInfo) error {
 	}
 	cleanDir := filepath.Clean(sshDir) + string(os.PathSeparator)
 
-	// Si chargée dans l'agent, on tente de la décharger proprement avant suppression.
 	if k.AgentStatus == AgentLoaded {
 		_ = RemoveFromAgent(k.PubPath)
 	}
