@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"gossh/internal/sshconfig"
 	"gossh/internal/sshkeys"
+	"gossh/internal/tunnelstore"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -22,10 +23,14 @@ func (m model) routeByMode(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateDelete(msg)
 	case modeDeleteHost:
 		return m.updateDeleteHost(msg)
+	case modeDeleteTunnel:
+		return m.updateDeleteTunnel(msg)
 	case modeConnect:
 		return m.updateConnect(msg)
 	case modeTunnel:
 		return m.updateTunnel(msg)
+	case modeMultiTunnel:
+		return m.updateMultiTunnel(msg)
 	case modeAddHost:
 		return m.updateAddHost(msg)
 	case modeDeploy:
@@ -73,12 +78,13 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 
-	case "tab", "shift+tab":
-		if m.tab == tabKeys {
-			m.tab = tabHosts
-		} else {
-			m.tab = tabKeys
-		}
+	case "tab":
+		m.tab = (m.tab + 1) % 3
+		m.syncDetailViewport(true)
+		return m, nil
+
+	case "shift+tab":
+		m.tab = (m.tab + 2) % 3
 		m.syncDetailViewport(true)
 		return m, nil
 
@@ -129,19 +135,131 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "enter", " ":
+		if m.tab == tabServers {
+			return m.activateServerItem()
+		}
 		return m.openCurrentPalette()
 
 	case "n":
-		if m.tab == tabKeys {
+		switch m.tab {
+		case tabKeys:
 			m.wizard = newCreateWizard(m.sshDir)
 			m.mode = modeCreate
 			return m, m.wizard.focusCurrent()
+		case tabServers:
+			return m.openMultiTunnelForSelection()
+		default:
+			return m.executeAction(actionHostAdd)
 		}
-		return m.executeAction(actionHostAdd)
+	}
+
+	if m.tab == tabServers {
+		return m.handleServersShortcut(keyMsg.String())
 	}
 
 	if act := directShortcutAction(m.tab, keyMsg.String()); act != actionNone {
 		return m.executeAction(act)
+	}
+	return m, nil
+}
+
+func (m model) activateServerItem() (tea.Model, tea.Cmd) {
+	item, ok := m.selectedServerItem()
+	if !ok {
+		return m, nil
+	}
+	if item.kind == serverItemTunnel {
+		return m.launchTunnelProfile(m.tunnels[item.index])
+	}
+	h := m.hosts[item.index]
+	alias := h.FirstAlias()
+	return m, tea.ExecProcess(sshkeys.SSHConnectHostCmd(alias), func(err error) tea.Msg {
+		return sshSessionFinishedMsg{keyName: h.PrimaryKeyName, label: alias, err: err}
+	})
+}
+
+func (m model) launchTunnelProfile(p tunnelstore.TunnelProfile) (tea.Model, tea.Cmd) {
+	_ = tunnelstore.RecordUsage(m.sshDir, p)
+	cmd := sshkeys.SSHMultiTunnelCmd(p.Host, p.Specs())
+	label := p.AutoName()
+	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return tunnelFinishedMsg{label: label, err: err}
+	})
+}
+
+func (m model) openMultiTunnelForSelection() (tea.Model, tea.Cmd) {
+	defaultHost := ""
+	if item, ok := m.selectedServerItem(); ok {
+		if item.kind == serverItemHost {
+			defaultHost = m.hosts[item.index].FirstAlias()
+		} else {
+			defaultHost = m.tunnels[item.index].Host
+		}
+	}
+	m.multiTunnel = newMultiTunnelModal(defaultHost)
+	m.mode = modeMultiTunnel
+	return m, m.multiTunnel.focusCurrent()
+}
+
+func (m model) handleServersShortcut(key string) (tea.Model, tea.Cmd) {
+	item, hasItem := m.selectedServerItem()
+	switch key {
+	case "f":
+		if hasItem && item.kind == serverItemTunnel {
+			return m.launchTunnelProfile(m.tunnels[item.index])
+		}
+		return m.openMultiTunnelForSelection()
+
+	case "s":
+		if !hasItem {
+			return m, nil
+		}
+		alias := ""
+		keyName := ""
+		if item.kind == serverItemHost {
+			alias = m.hosts[item.index].FirstAlias()
+			keyName = m.hosts[item.index].PrimaryKeyName
+		} else {
+			alias = m.tunnels[item.index].Host
+		}
+		return m, tea.ExecProcess(sshkeys.SSHConnectHostCmd(alias), func(err error) tea.Msg {
+			return sshSessionFinishedMsg{keyName: keyName, label: alias, err: err}
+		})
+
+	case "t":
+		if !hasItem {
+			return m, nil
+		}
+		alias, hostName, port := "", "", ""
+		if item.kind == serverItemHost {
+			h := m.hosts[item.index]
+			alias, hostName, port = h.FirstAlias(), h.HostName, h.Port
+		} else {
+			alias = m.tunnels[item.index].Host
+			if h, ok := m.findHostByAlias(alias); ok {
+				hostName, port = h.HostName, h.Port
+			}
+		}
+		tm, cmd := newTestModalForHost(alias, hostName, port)
+		m.testConn = tm
+		m.mode = modeTest
+		return m, cmd
+
+	case "e":
+		if !hasItem || item.kind != serverItemTunnel {
+			return m, m.setToast(toastInfo, "Sélectionne un tunnel sauvegardé pour l'éditer (ou [f] pour en créer un)")
+		}
+		m.multiTunnel = newEditMultiTunnelModal(m.tunnels[item.index])
+		m.mode = modeMultiTunnel
+		return m, m.multiTunnel.focusCurrent()
+
+	case "d":
+		if !hasItem || item.kind != serverItemTunnel {
+			return m, m.setToast(toastInfo, "Seuls les tunnels de l'historique peuvent être supprimés ici")
+		}
+		m.deleteYes = false
+		m.mode = modeDeleteTunnel
+		return m, nil
 	}
 	return m, nil
 }
@@ -195,38 +313,55 @@ func directShortcutAction(tab activeTab, key string) keyActionID {
 }
 
 func (m *model) moveCursor(delta int) {
-	if m.tab == tabKeys {
-		next := m.keyCursor + delta
-		if next >= 0 && next < len(m.filteredKeys) {
+	switch m.tab {
+	case tabKeys:
+		if next := m.keyCursor + delta; next >= 0 && next < len(m.filteredKeys) {
 			m.keyCursor = next
 			m.ensureCursorVisible()
 			m.syncDetailViewport(true)
 		}
-		return
-	}
-	next := m.hostCursor + delta
-	if next >= 0 && next < len(m.filteredHosts) {
-		m.hostCursor = next
-		m.ensureCursorVisible()
-		m.syncDetailViewport(true)
+	case tabHosts:
+		if next := m.hostCursor + delta; next >= 0 && next < len(m.filteredHosts) {
+			m.hostCursor = next
+			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
+		}
+	case tabServers:
+		if next := m.serverCursor + delta; next >= 0 && next < len(m.serverItems) {
+			m.serverCursor = next
+			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
+		}
 	}
 }
 
 func (m *model) jumpCursor(idx int) {
-	if m.tab == tabKeys {
+	switch m.tab {
+	case tabKeys:
 		m.keyCursor = idx
-	} else {
+	case tabHosts:
 		m.hostCursor = idx
+	case tabServers:
+		m.serverCursor = idx
 	}
 	m.ensureCursorVisible()
 	m.syncDetailViewport(true)
 }
 
 func (m *model) jumpCursorEnd() {
-	if m.tab == tabKeys && len(m.filteredKeys) > 0 {
-		m.jumpCursor(len(m.filteredKeys) - 1)
-	} else if m.tab == tabHosts && len(m.filteredHosts) > 0 {
-		m.jumpCursor(len(m.filteredHosts) - 1)
+	switch m.tab {
+	case tabKeys:
+		if len(m.filteredKeys) > 0 {
+			m.jumpCursor(len(m.filteredKeys) - 1)
+		}
+	case tabHosts:
+		if len(m.filteredHosts) > 0 {
+			m.jumpCursor(len(m.filteredHosts) - 1)
+		}
+	case tabServers:
+		if len(m.serverItems) > 0 {
+			m.jumpCursor(len(m.serverItems) - 1)
+		}
 	}
 }
 
@@ -488,13 +623,17 @@ func (m model) toggleSelectedKeyAgent() (tea.Model, tea.Cmd) {
 
 func (m model) handleBrowseMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && msg.Y == 0 {
-		if msg.X >= 15 && msg.X <= 28 && m.tab != tabKeys {
+		switch {
+		case msg.X >= 10 && msg.X <= 21 && m.tab != tabKeys:
 			m.tab = tabKeys
 			m.syncDetailViewport(true)
 			return m, nil
-		}
-		if msg.X > 28 && msg.X <= 44 && m.tab != tabHosts {
+		case msg.X > 21 && msg.X <= 34 && m.tab != tabHosts:
 			m.tab = tabHosts
+			m.syncDetailViewport(true)
+			return m, nil
+		case msg.X > 34 && msg.X <= 50 && m.tab != tabServers:
+			m.tab = tabServers
 			m.syncDetailViewport(true)
 			return m, nil
 		}
@@ -522,12 +661,19 @@ func (m model) handleBrowseMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		row := msg.Y - g.listStartY
 		if row >= 0 && row < m.listVisibleRows() {
-			if m.tab == tabKeys {
+			switch m.tab {
+			case tabKeys:
 				if idx := m.keyOffset + row; idx >= 0 && idx < len(m.filteredKeys) && idx != m.keyCursor {
 					m.jumpCursor(idx)
 				}
-			} else if idx := m.hostOffset + row; idx >= 0 && idx < len(m.filteredHosts) && idx != m.hostCursor {
-				m.jumpCursor(idx)
+			case tabHosts:
+				if idx := m.hostOffset + row; idx >= 0 && idx < len(m.filteredHosts) && idx != m.hostCursor {
+					m.jumpCursor(idx)
+				}
+			case tabServers:
+				if idx, ok := m.serverRowIndex(row); ok && idx != m.serverCursor {
+					m.jumpCursor(idx)
+				}
 			}
 		}
 	}
@@ -718,12 +864,67 @@ func (m model) updateTunnel(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if launch != nil {
 		m.mode = modeBrowse
+		if launch.profile != nil {
+			_ = tunnelstore.RecordUsage(m.sshDir, *launch.profile)
+		}
 		label := launch.label
 		return m, tea.ExecProcess(launch.cmd, func(err error) tea.Msg {
 			return tunnelFinishedMsg{label: label, err: err}
 		})
 	}
 	return m, cmd
+}
+
+func (m model) updateMultiTunnel(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if isCtrlC(msg) {
+		return m, tea.Quit
+	}
+	cmd, cancelled, res := m.multiTunnel.update(msg)
+	if cancelled {
+		m.mode = modeBrowse
+		return m, nil
+	}
+	if res != nil {
+		m.mode = modeBrowse
+		if !res.launch {
+			if err := tunnelstore.Upsert(m.sshDir, res.oldName, res.profile); err != nil {
+				return m, m.setToast(toastError, err.Error())
+			}
+			return m, tea.Batch(
+				loadDataCmd("", ""),
+				m.setToast(toastSuccess, fmt.Sprintf("✓ Tunnel %s enregistré dans ~/.ssh/gossh.toml", res.profile.Name)),
+			)
+		}
+		return m.launchTunnelProfile(res.profile)
+	}
+	return m, cmd
+}
+
+func (m model) updateDeleteTunnel(msg tea.Msg) (tea.Model, tea.Cmd) {
+	item, ok := m.selectedServerItem()
+	if !ok || item.kind != serverItemTunnel {
+		m.mode = modeBrowse
+		return m, nil
+	}
+	p := m.tunnels[item.index]
+	confirmed, done, quit := handleConfirmKeys(msg, &m.deleteYes)
+	if quit {
+		return m, tea.Quit
+	}
+	if !done {
+		return m, nil
+	}
+	m.mode = modeBrowse
+	if !confirmed {
+		return m, nil
+	}
+	if err := tunnelstore.Delete(m.sshDir, p.Name); err != nil {
+		return m, m.setToast(toastError, err.Error())
+	}
+	return m, tea.Batch(
+		loadDataCmd("", ""),
+		m.setToast(toastSuccess, fmt.Sprintf("✓ Tunnel %s supprimé de ~/.ssh/gossh.toml", p.Name)),
+	)
 }
 
 func (m model) updateDelete(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -801,4 +1002,33 @@ func handleConfirmKeys(msg tea.Msg, selectedYes *bool) (confirmed, done, quit bo
 func isCtrlC(msg tea.Msg) bool {
 	keyMsg, ok := msg.(tea.KeyMsg)
 	return ok && keyMsg.String() == "ctrl+c"
+}
+
+// serverRowIndex traduit une ligne relative dans la liste Serveurs en index de m.serverItems,
+// en tenant compte des en-têtes de sections ("TUNNELS & HISTORIQUE" / "SERVEURS RAPIDES").
+func (m model) serverRowIndex(targetRow int) (int, bool) {
+	if len(m.serverItems) == 0 || targetRow < 0 {
+		return 0, false
+	}
+	g := m.computeLayout()
+	maxRows := max(2, g.leftInnerH-6)
+	end := min(len(m.serverItems), m.serverOffset+maxRows)
+
+	curRow := 0
+	var lastKind serverItemKind = -1
+	for idx := m.serverOffset; idx < end; idx++ {
+		item := m.serverItems[idx]
+		if item.kind != lastKind {
+			if lastKind != -1 {
+				curRow++ // ligne vide entre les 2 sections
+			}
+			curRow++ // titre de section
+			lastKind = item.kind
+		}
+		if curRow == targetRow {
+			return idx, true
+		}
+		curRow++
+	}
+	return 0, false
 }

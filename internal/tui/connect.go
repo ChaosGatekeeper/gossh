@@ -114,18 +114,20 @@ func (c *connectModal) update(msg tea.Msg) (tea.Cmd, bool, *connectLaunch) {
 				}
 				return nil, false, nil
 			case "enter":
-				if c.cursor < len(c.hosts) {
+				if c.cursor >= 0 && c.cursor < len(c.hosts) {
 					h := c.hosts[c.cursor]
 					return nil, false, &connectLaunch{
 						label: h.Alias,
 						cmd:   sshkeys.SSHConnectHostCmd(h.Alias),
 					}
 				}
-				// Option "+ Autre serveur"
-				c.step = connectDirectInput
-				c.focusPort = false
-				c.errMsg = ""
-				return c.focusCurrent(), false, nil
+				if c.key.HasPrivate {
+					c.step = connectDirectInput
+					c.focusPort = false
+					c.errMsg = ""
+					return c.focusCurrent(), false, nil
+				}
+				return nil, false, nil
 			}
 			return nil, false, nil
 		}

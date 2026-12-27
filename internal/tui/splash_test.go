@@ -54,6 +54,19 @@ func TestSplashScreen(t *testing.T) {
 		t.Fatal("appui touche aurait dû passer le splash")
 	}
 
+	// Vérifie que toutes les lignes des sprites pixel art ont exactement la même largeur
+	for fIdx, frame := range cgkIconFrames {
+		if len(frame) == 0 {
+			t.Fatalf("frame %d vide", fIdx)
+		}
+		w := len(frame[0])
+		for rIdx, row := range frame {
+			if len(row) != w {
+				t.Fatalf("frame %d ligne %d largeur %d != %d", fIdx, rIdx, len(row), w)
+			}
+		}
+	}
+
 	// Skip par clic souris
 	var mClick tea.Model = initialModelWithSplash()
 	mClick, _ = mClick.Update(tea.WindowSizeMsg{Width: 100, Height: 30})

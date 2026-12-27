@@ -59,7 +59,7 @@ gossh
 
 Raccourcis principaux :
 
-- `Tab` : basculer entre **Vue Clés** et **Vue Hôtes (`~/.ssh/config`)** (ou clic sur les onglets)
+- `Tab` / `Shift+Tab` : basculer entre **Vue Clés**, **Vue Hôtes (`~/.ssh/config`)** et **Vue Serveurs (lanceur SSH + multi-tunnels & historique `~/.ssh/gossh.toml`)** (ou clic sur les onglets)
 - `↑` / `↓` (ou `j` / `k` ou clic / molette souris) : naviguer avec panneau de détails scrollable
 - `Entrée` (ou `Espace`) : ouvrir la **palette d'actions contextuelle** :
   - **Connexion & Serveurs** : Session SSH (`s`), Tunnel Port Forwarding `-L` (`f`), Test rapide (`t`), Déploiement `ssh-copy-id` (`u`), Associer/Éditer un hôte (`h` / `e`), Purger `known_hosts` (`x`)
@@ -101,7 +101,8 @@ gossh --version
 │   │   └── audit.go           # Audit sécurité (passphrase, taille en bits, orphelines, regen .pub)
 │   ├── sshconfig/
 │   │   ├── parse.go           # Parseur unifié ~/.ssh/config et directives Include
-│   │   └── write.go           # Validation, ajout et suppression de blocs Host
+│   │   └── write.go           # Validation, ajout, édition et suppression de blocs Host
+│   ├── tunnelstore/store.go   # Persistance & historique des multi-tunnels dans ~/.ssh/gossh.toml
 │   ├── termfmt/table.go       # Formatage CLI partagé (ANSI, bordures Unicode, alignement)
 │   ├── tui/                   # Interface Bubble Tea + Lip Gloss (tui, update, views, modals, styles)
 │   ├── list/list.go           # Commande CLI list

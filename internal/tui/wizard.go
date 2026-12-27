@@ -310,10 +310,12 @@ func (w *createWizard) view(maxWidth int) string {
 
 	case stepDone:
 		k := w.createdKey
-		body.WriteString(successStyle.Render(fmt.Sprintf("✓ Clé %s créée avec succès !", k.Name)) + "\n\n")
-		body.WriteString(labelStyle.Render("Chemin") + mutedStyle.Render(k.PrivPath) + "\n")
-		body.WriteString(labelStyle.Render("Type") + keyTypeBadgeStyle.Render(k.Type) + "\n")
-		body.WriteString(labelStyle.Render("Empreinte") + fingerprintStyle.Render(truncate(k.Fingerprint, modalW-22)) + "\n\n")
+		if k != nil {
+			body.WriteString(successStyle.Render(fmt.Sprintf("✓ Clé %s créée avec succès !", k.Name)) + "\n\n")
+			body.WriteString(labelStyle.Render("Chemin") + mutedStyle.Render(k.PrivPath) + "\n")
+			body.WriteString(labelStyle.Render("Type") + keyTypeBadgeStyle.Render(k.Type) + "\n")
+			body.WriteString(labelStyle.Render("Empreinte") + fingerprintStyle.Render(truncate(k.Fingerprint, modalW-22)) + "\n\n")
+		}
 		body.WriteString(lipgloss.NewStyle().Bold(true).Render("Associer cette clé à un hôte dans ~/.ssh/config ?") + "\n\n")
 		body.WriteString(activeButtonStyle.Render("h : + Ajouter un hôte") + "   " + inactiveButtonStyle.Render("Entrée : Terminer"))
 	}

@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"gossh/internal/sshkeys"
+	"gossh/internal/tunnelstore"
 	"os/exec"
 	"strings"
 
@@ -41,8 +42,9 @@ type tunnelModal struct {
 }
 
 type tunnelLaunch struct {
-	label string
-	cmd   *exec.Cmd
+	label   string
+	profile *tunnelstore.TunnelProfile // renseigné pour enregistrement auto dans ~/.ssh/gossh.toml
+	cmd     *exec.Cmd
 }
 
 func baseTunnelInputs() (targetIn, sshPortIn, localPortIn, remoteHostIn, remotePortIn textinput.Model) {
@@ -250,9 +252,16 @@ func (t *tunnelModal) buildLaunch() (*tunnelLaunch, error) {
 
 	if !t.useDirect {
 		cmd := sshkeys.SSHTunnelCmd("", t.alias, "", "", localPort, remoteHost, remotePort)
+		p := tunnelstore.TunnelProfile{
+			Host: t.alias,
+			Forwards: []tunnelstore.ForwardRule{
+				{LocalPort: localPort, RemoteHost: remoteHost, RemotePort: remotePort},
+			},
+		}
 		return &tunnelLaunch{
-			label: fmt.Sprintf("%s -> localhost:%s → %s:%s", t.alias, localPort, remoteHost, remotePort),
-			cmd:   cmd,
+			label:   fmt.Sprintf("%s -> localhost:%s → %s:%s", t.alias, localPort, remoteHost, remotePort),
+			profile: &p,
+			cmd:     cmd,
 		}, nil
 	}
 

@@ -27,25 +27,24 @@ type testConnFinishedMsg struct {
 }
 
 type testModal struct {
-	key         sshkeys.KeyInfo
-	hosts       []sshkeys.ConnectTarget
-	step        testStep
-	cursor      int
-	focusPort   bool
-	targetInput textinput.Model
-	portInput   textinput.Model
-	lastTarget  string
-	lastHost    string // HostName réel (si connu via ~/.ssh/config) pour purge known_hosts
-	lastPort    string
-	lastIsAlias bool
-	lastLabel   string
-	result      sshkeys.TestResult
-	errMsg      string
+	key            sshkeys.KeyInfo
+	hosts          []sshkeys.ConnectTarget
+	step           testStep
+	directHostOnly bool // true quand lancé directement sur un hôte depuis Hôtes / Serveurs
+	cursor         int
+	focusPort      bool
+	targetInput    textinput.Model
+	portInput      textinput.Model
+	lastTarget     string
+	lastHost       string // HostName réel (si connu via ~/.ssh/config) pour purge known_hosts
+	lastPort       string
+	lastIsAlias    bool
+	lastLabel      string
+	result         sshkeys.TestResult
+	errMsg         string
 }
 
-func newTestModal(k sshkeys.KeyInfo) testModal {
-	hosts := k.ConcreteHosts()
-
+func makeTestInputs() (textinput.Model, textinput.Model) {
 	targetIn := textinput.New()
 	targetIn.Placeholder = "ex: git@github.com ou ubuntu@10.0.0.5"
 	targetIn.CharLimit = 128
@@ -57,6 +56,12 @@ func newTestModal(k sshkeys.KeyInfo) testModal {
 	portIn.CharLimit = 5
 	portIn.Width = 10
 	portIn.Prompt = "› "
+	return targetIn, portIn
+}
+
+func newTestModal(k sshkeys.KeyInfo) testModal {
+	hosts := k.ConcreteHosts()
+	targetIn, portIn := makeTestInputs()
 
 	step := testPickHost
 	if len(hosts) == 0 {
@@ -75,9 +80,13 @@ func newTestModal(k sshkeys.KeyInfo) testModal {
 }
 
 func newTestModalForHost(alias, hostName, port string) (testModal, tea.Cmd) {
+	targetIn, portIn := makeTestInputs()
 	tm := testModal{
-		key:      sshkeys.KeyInfo{Name: alias},
-		lastHost: hostName,
+		key:            sshkeys.KeyInfo{Name: alias},
+		directHostOnly: true,
+		targetInput:    targetIn,
+		portInput:      portIn,
+		lastHost:       hostName,
 	}
 	cmd := tm.startTest(alias, port, true, alias)
 	return tm, cmd
@@ -131,6 +140,9 @@ func (t *testModal) update(msg tea.Msg) (tea.Cmd, bool) {
 			t.errMsg = ""
 			switch t.step {
 			case testResultView:
+				if t.directHostOnly {
+					return nil, true
+				}
 				if len(t.hosts) > 0 {
 					t.step = testPickHost
 				} else {
@@ -189,15 +201,18 @@ func (t *testModal) update(msg tea.Msg) (tea.Cmd, bool) {
 				}
 				return nil, false
 			case "enter":
-				if t.cursor < len(t.hosts) {
+				if t.cursor >= 0 && t.cursor < len(t.hosts) {
 					h := t.hosts[t.cursor]
 					t.lastHost = h.HostName
 					return t.startTest(h.Alias, h.Port, true, h.Alias), false
 				}
-				t.step = testDirectInput
-				t.focusPort = false
-				t.errMsg = ""
-				return t.focusCurrent(), false
+				if t.key.HasPrivate {
+					t.step = testDirectInput
+					t.focusPort = false
+					t.errMsg = ""
+					return t.focusCurrent(), false
+				}
+				return nil, false
 			}
 			return nil, false
 		}
@@ -283,11 +298,15 @@ func (t *testModal) view(maxWidth int) string {
 		if t.errMsg != "" {
 			b.WriteString("\n" + dangerStyle.Render("✗ "+t.errMsg) + "\n")
 		}
+		escLabel := "retour"
+		if t.directHostOnly {
+			escLabel = "fermer"
+		}
 		if t.result.HostKeyFailed {
 			b.WriteString("\n" + warningStyle.Render("→ Empreinte hôte modifiée : appuie sur [x] pour purger known_hosts et retester") + "\n")
-			b.WriteString("\n" + helpPair("x", "purger & retester") + "  " + helpPair("r/Entrée", "retester") + "  " + helpPair("Esc", "retour"))
+			b.WriteString("\n" + helpPair("x", "purger & retester") + "  " + helpPair("r/Entrée", "retester") + "  " + helpPair("Esc", escLabel))
 		} else {
-			b.WriteString("\n" + helpPair("r/Entrée", "retester") + "  " + helpPair("Esc", "retour"))
+			b.WriteString("\n" + helpPair("r/Entrée", "retester") + "  " + helpPair("Esc", escLabel))
 		}
 
 	case testPickHost:

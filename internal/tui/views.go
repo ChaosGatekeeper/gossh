@@ -28,10 +28,14 @@ func (m model) View() string {
 	g := m.computeLayout()
 
 	var leftPane, rightPane string
-	if m.tab == tabHosts {
+	switch m.tab {
+	case tabHosts:
 		leftPane = m.renderHostListPane(g.leftInnerW, g.leftInnerH)
 		rightPane = m.renderHostDetailPane(g.rightInnerW, g.rightInnerH)
-	} else {
+	case tabServers:
+		leftPane = m.renderServerListPane(g.leftInnerW, g.leftInnerH)
+		rightPane = m.renderServerDetailPane(g.rightInnerW, g.rightInnerH)
+	default:
 		leftPane = m.renderKeyListPane(g.leftInnerW, g.leftInnerH)
 		rightPane = m.renderKeyDetailPane(g.rightInnerW, g.rightInnerH)
 	}
@@ -61,6 +65,8 @@ func (m model) renderActiveModal() string {
 		return m.connect.view(m.width)
 	case modeTunnel:
 		return m.tunnel.view(m.width)
+	case modeMultiTunnel:
+		return m.multiTunnel.view(m.width)
 	case modeAddHost:
 		return m.addHost.view(m.width)
 	case modeDeploy:
@@ -71,6 +77,8 @@ func (m model) renderActiveModal() string {
 		return m.renderDeleteKeyModal()
 	case modeDeleteHost:
 		return m.renderDeleteHostModal()
+	case modeDeleteTunnel:
+		return m.renderDeleteTunnelModal()
 	default:
 		return ""
 	}
@@ -84,17 +92,30 @@ func (m model) renderHeader() string {
 		}
 	}
 
-	keysLabel := fmt.Sprintf("Clés (%d)", len(m.keys))
-	hostsLabel := fmt.Sprintf("Hôtes (%d)", len(m.hosts))
-
-	keysTab, hostsTab := inactiveTabStyle.Render(keysLabel), inactiveTabStyle.Render(hostsLabel)
-	if m.tab == tabKeys {
-		keysTab = activeTabStyle.Render(keysLabel)
-	} else {
-		hostsTab = activeTabStyle.Render(hostsLabel)
+	concreteServers := 0
+	for _, h := range m.hosts {
+		if !h.IsWildcard {
+			concreteServers++
+		}
 	}
 
-	line := renderBrand() + "  " + keysTab + " " + hostsTab + "   " + headerMetaStyle.Render(m.sshDir)
+	keysLabel := fmt.Sprintf("Clés (%d)", len(m.keys))
+	hostsLabel := fmt.Sprintf("Hôtes (%d)", len(m.hosts))
+	serversLabel := fmt.Sprintf("Serveurs (%d)", concreteServers)
+
+	keysTab := inactiveTabStyle.Render(keysLabel)
+	hostsTab := inactiveTabStyle.Render(hostsLabel)
+	serversTab := inactiveTabStyle.Render(serversLabel)
+	switch m.tab {
+	case tabKeys:
+		keysTab = activeTabStyle.Render(keysLabel)
+	case tabHosts:
+		hostsTab = activeTabStyle.Render(hostsLabel)
+	case tabServers:
+		serversTab = activeTabStyle.Render(serversLabel)
+	}
+
+	line := renderBrand() + "  " + keysTab + " " + hostsTab + " " + serversTab + "   " + headerMetaStyle.Render(m.sshDir)
 	if loadedCount > 0 {
 		line += headerMetaStyle.Render(" · ") + headerBadgeGreen.Render(fmt.Sprintf("● %d agent", loadedCount))
 	}
@@ -227,6 +248,202 @@ func (m model) renderHostListPane(innerW, innerH int) string {
 	}
 
 	return m.listPaneStyle().Width(innerW).Height(innerH).Render(b.String())
+}
+
+func (m model) renderServerListPane(innerW, innerH int) string {
+	contentW := max(10, innerW-2)
+	var b strings.Builder
+
+	title := sectionTitleStyle.Render("Serveurs & Tunnels")
+	if m.filterInput.Value() != "" {
+		title += mutedStyle.Render(fmt.Sprintf(" (%d)", len(m.serverItems)))
+	}
+	b.WriteString(title + "\n")
+	b.WriteString(m.renderFilterBar(contentW))
+
+	if len(m.serverItems) == 0 {
+		b.WriteString("\n" + mutedStyle.Render("Aucun serveur ni tunnel") + "\n")
+		b.WriteString(helpPair("n", "nouveau multi-tunnel"))
+	} else {
+		maxRows := max(2, innerH-6)
+		end := min(len(m.serverItems), m.serverOffset+maxRows)
+
+		var lastKind serverItemKind = -1
+		for idx := m.serverOffset; idx < end; idx++ {
+			item := m.serverItems[idx]
+			if item.kind != lastKind {
+				if lastKind != -1 {
+					b.WriteString("\n")
+				}
+				if item.kind == serverItemTunnel {
+					b.WriteString(mutedStyle.Render("TUNNELS & HISTORIQUE") + "\n")
+				} else {
+					b.WriteString(mutedStyle.Render("SERVEURS RAPIDES") + "\n")
+				}
+				lastKind = item.kind
+			}
+
+			selected := idx == m.serverCursor
+			cursor := "  "
+			if selected {
+				cursor = "▸ "
+			}
+
+			if item.kind == serverItemTunnel {
+				t := m.tunnels[item.index]
+				tag := fmt.Sprintf("%dp", len(t.Forwards))
+				avail := max(6, contentW-5-utf8.RuneCountInString(tag))
+				name := truncate(t.Name, avail)
+				pad := max(1, contentW-4-utf8.RuneCountInString(name)-utf8.RuneCountInString(tag))
+				if selected {
+					b.WriteString(hostNameStyle.Render("⇄") + " " + selectedItemStyle.Render(cursor+name+strings.Repeat(" ", pad)+tag))
+				} else {
+					b.WriteString(hostNameStyle.Render("⇄") + " " + normalItemStyle.Render(cursor+name) + strings.Repeat(" ", pad) + keyTypeBadgeStyle.Render(tag))
+				}
+			} else {
+				h := m.hosts[item.index]
+				tag := truncate(formatTarget(h.User, h.HostName, h.Port), max(8, contentW/2))
+				avail := max(6, contentW-3-utf8.RuneCountInString(tag))
+				alias := truncate(h.FirstAlias(), avail)
+				pad := max(1, contentW-2-utf8.RuneCountInString(alias)-utf8.RuneCountInString(tag))
+				if selected {
+					b.WriteString(selectedItemStyle.Render(cursor + alias + strings.Repeat(" ", pad) + tag))
+				} else {
+					b.WriteString(normalItemStyle.Render(cursor+alias) + strings.Repeat(" ", pad) + mutedStyle.Render(tag))
+				}
+			}
+			if idx < end-1 {
+				b.WriteString("\n")
+			}
+		}
+
+		if len(m.serverItems) > maxRows {
+			b.WriteString("\n" + mutedStyle.Render(fmt.Sprintf("  %d/%d", m.serverCursor+1, len(m.serverItems))))
+		}
+	}
+
+	return m.listPaneStyle().Width(innerW).Height(innerH).Render(b.String())
+}
+
+func (m model) renderServerDetailPane(innerW, innerH int) string {
+	contentW := max(20, innerW-2)
+	item, ok := m.selectedServerItem()
+	if !ok {
+		empty := sectionTitleStyle.Render("Lanceur rapide") + "\n\n" +
+			mutedStyle.Render("Appuie sur ") + helpKeyStyle.Render("n") +
+			mutedStyle.Render(" pour créer un tunnel simple ou multi-ports (sauvegardé dans ~/.ssh/gossh.toml).")
+		return paneStyle.Width(innerW).Height(innerH).Render(empty)
+	}
+
+	var titleLeft string
+	if item.kind == serverItemTunnel {
+		t := m.tunnels[item.index]
+		titleLeft = hostNameStyle.Render("⇄ "+t.Name) + "  " + mutedStyle.Render("~/.ssh/gossh.toml")
+	} else {
+		h := m.hosts[item.index]
+		titleLeft = hostNameStyle.Render(h.FirstAlias()) + "  " + mutedStyle.Render(formatTarget(h.User, h.HostName, h.Port))
+	}
+	return m.renderViewportPane(titleLeft, innerW, innerH, contentW)
+}
+
+func (m model) buildServerDetailBody(contentW int) string {
+	item, ok := m.selectedServerItem()
+	if !ok {
+		return ""
+	}
+
+	var b strings.Builder
+
+	if item.kind == serverItemTunnel {
+		t := m.tunnels[item.index]
+		hostDisplay := hostNameStyle.Render(t.Host)
+		if h, found := m.findHostByAlias(t.Host); found {
+			hostDisplay += "  " + mutedStyle.Render("("+formatTarget(h.User, h.HostName, h.Port)+")")
+		}
+
+		b.WriteString(labelStyle.Render("Serveur") + hostDisplay + "\n")
+		b.WriteString(labelStyle.Render("Utilisations") + mutedStyle.Render(fmt.Sprintf("%d fois", t.UseCount)) + "\n")
+		if !t.LastUsed.IsZero() {
+			b.WriteString(labelStyle.Render("Dernier test") + mutedStyle.Render(t.LastUsed.Local().Format("2006-01-02 15:04:05")) + "\n")
+		}
+
+		b.WriteString("\n" + sectionTitleStyle.Render(fmt.Sprintf("Redirections de ports (%d)", len(t.Forwards))) + "\n")
+		for i, r := range t.Forwards {
+			b.WriteString(fmt.Sprintf("  %s %s %s %s\n",
+				mutedStyle.Render(fmt.Sprintf("%d.", i+1)),
+				hostNameStyle.Render("localhost:"+r.LocalPort),
+				mutedStyle.Render("→"),
+				keyTypeBadgeStyle.Render(r.RemoteHost+":"+r.RemotePort),
+			))
+		}
+
+		parts := []string{"ssh -N -o ExitOnForwardFailure=yes"}
+		for _, spec := range t.Specs() {
+			parts = append(parts, "-L "+spec)
+		}
+		parts = append(parts, t.Host)
+		b.WriteString("\n" + sectionTitleStyle.Render("Commande générée") + "\n")
+		b.WriteString(pubKeyBoxStyle.Width(contentW-2).Render(wrapAllText(strings.Join(parts, " "), max(20, contentW-6))) + "\n")
+
+		b.WriteString("\n" + sectionTitleStyle.Render("Actions rapides") + "\n")
+		b.WriteString("  " + shortcutBadgeStyle.Render("[Entrée/f]") + " " + normalItemStyle.Render("Relancer ce multi-tunnel") + "\n")
+		b.WriteString("  " + shortcutBadgeStyle.Render("[e]") + "        " + mutedStyle.Render("Éditer les ports dans ~/.ssh/gossh.toml") + "\n")
+		b.WriteString("  " + shortcutBadgeStyle.Render("[s]") + "        " + mutedStyle.Render("Ouvrir une session SSH sur "+t.Host) + "\n")
+		b.WriteString("  " + shortcutBadgeStyle.Render("[d]") + "        " + dangerStyle.Render("Supprimer de l'historique") + "\n")
+		return b.String()
+	}
+
+	h := m.hosts[item.index]
+	alias := h.FirstAlias()
+	b.WriteString(labelStyle.Render("Serveur") + keyTypeBadgeStyle.Render(formatTarget(h.User, h.HostName, h.Port)) + "\n")
+	if h.ProxyJump != "" {
+		b.WriteString(labelStyle.Render("ProxyJump") + normalItemStyle.Render(h.ProxyJump) + "\n")
+	}
+	if h.PrimaryKeyName != "" {
+		keyLine := fingerprintStyle.Render(h.PrimaryKeyName)
+		if k, ok := m.findKeyByName(h.PrimaryKeyName); ok {
+			keyLine += "  " + renderHealthBadge(k.Audit.Level)
+			if k.AgentStatus == sshkeys.AgentLoaded {
+				keyLine += " · " + successStyle.Render("● agent")
+			}
+		}
+		b.WriteString(labelStyle.Render("Clé SSH") + keyLine + "\n")
+	}
+
+	// Liste les tunnels enregistrés pour ce serveur
+	var linked []int
+	for i, t := range m.tunnels {
+		if t.Host == alias {
+			linked = append(linked, i)
+		}
+	}
+	b.WriteString("\n" + sectionTitleStyle.Render("Tunnels enregistrés pour ce serveur"))
+	if len(linked) == 0 {
+		b.WriteString(" " + mutedStyle.Render("(aucun · f pour créer)") + "\n")
+	} else {
+		b.WriteString(mutedStyle.Render(fmt.Sprintf(" (%d)", len(linked))) + "\n")
+		for _, idx := range linked {
+			t := m.tunnels[idx]
+			b.WriteString("  " + hostNameStyle.Render("⇄ "+t.Name) + mutedStyle.Render(" · "+strings.Join(t.Specs(), ", ")) + "\n")
+		}
+	}
+
+	b.WriteString("\n" + sectionTitleStyle.Render("Lanceur rapide") + "\n")
+	b.WriteString("  " + shortcutBadgeStyle.Render("[Entrée/s]") + " " + normalItemStyle.Render("Connexion SSH immédiate (ssh "+alias+")") + "\n")
+	b.WriteString("  " + shortcutBadgeStyle.Render("[f]") + "        " + normalItemStyle.Render("Créer / lancer un multi-tunnel (-L)") + "\n")
+	b.WriteString("  " + shortcutBadgeStyle.Render("[t]") + "        " + mutedStyle.Render("Test rapide d'authentification") + "\n")
+	return b.String()
+}
+
+func (m model) renderDeleteTunnelModal() string {
+	item, ok := m.selectedServerItem()
+	if !ok || item.kind != serverItemTunnel {
+		return ""
+	}
+	t := m.tunnels[item.index]
+	body := fmt.Sprintf("Le profil suivant sera retiré de ~/.ssh/gossh.toml :\n  • %s (%s · %d port(s))\n",
+		hostNameStyle.Render(t.Name), keyTypeBadgeStyle.Render(t.Host), len(t.Forwards))
+	return m.renderConfirmDangerModal("Supprimer ce tunnel de l'historique ?", body)
 }
 
 func (m model) renderFilterBar(contentW int) string {
@@ -558,7 +775,7 @@ func (m model) renderFooter() string {
 		}, "   ")
 	} else if m.tab == tabHosts {
 		help = strings.Join([]string{
-			helpPair("Tab", "clés"),
+			helpPair("Tab", "serveurs"),
 			helpPair("↑/↓", "nav"),
 			helpPair("Entrée", "actions"),
 			helpPair("n", "+hôte"),
@@ -566,6 +783,29 @@ func (m model) renderFooter() string {
 			helpPair("?", "aide"),
 			helpPair("q", "quitter"),
 		}, "   ")
+	} else if m.tab == tabServers {
+		if item, ok := m.selectedServerItem(); ok && item.kind == serverItemTunnel {
+			help = strings.Join([]string{
+				helpPair("Tab", "clés"),
+				helpPair("Entrée", "relancer"),
+				helpPair("e", "éditer"),
+				helpPair("n", "+tunnel"),
+				helpPair("d", "suppr"),
+				helpPair("/", "filtrer"),
+				helpPair("?", "aide"),
+				helpPair("q", "quitter"),
+			}, "   ")
+		} else {
+			help = strings.Join([]string{
+				helpPair("Tab", "clés"),
+				helpPair("Entrée", "SSH"),
+				helpPair("f", "+tunnel"),
+				helpPair("t", "tester"),
+				helpPair("/", "filtrer"),
+				helpPair("?", "aide"),
+				helpPair("q", "quitter"),
+			}, "   ")
+		}
 	} else {
 		parts := []string{
 			helpPair("Tab", "hôtes"),

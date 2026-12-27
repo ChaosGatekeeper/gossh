@@ -284,10 +284,14 @@ func TestWizardNavigationAndTUIMessages(t *testing.T) {
 	if !strings.Contains(m.View(), "Aucune clé") {
 		t.Fatalf("vue vide attendue:\n%s", m.View())
 	}
-	// Vue Hôtes vide
+	// Vue Hôtes vide -> Tab vers Serveurs vide -> Tab retour Clés
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if !strings.Contains(m.View(), "Aucun hôte") {
 		t.Fatalf("vue hôtes vide attendue:\n%s", m.View())
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.(model).tab != tabServers || !strings.Contains(m.View(), "Aucun serveur ni tunnel") {
+		t.Fatalf("vue serveurs vide attendue:\n%s", m.View())
 	}
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 
@@ -330,17 +334,21 @@ func TestWizardNavigationAndTUIMessages(t *testing.T) {
 		t.Fatalf("orphan.pub aurait dû être régénéré: %v", err)
 	}
 
-	// Teste clic souris dans l'en-tête pour basculer vers Hôtes, puis molette + clic
-	m, _ = m.Update(tea.MouseMsg{X: 32, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	// Teste clic souris dans l'en-tête pour basculer vers Hôtes, Serveurs, puis retour Clés
+	m, _ = m.Update(tea.MouseMsg{X: 26, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	if m.(model).tab != tabHosts {
 		t.Fatal("clic sur onglet Hôtes aurait dû basculer vers tabHosts")
+	}
+	m, _ = m.Update(tea.MouseMsg{X: 40, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if m.(model).tab != tabServers {
+		t.Fatal("clic sur onglet Serveurs aurait dû basculer vers tabServers")
 	}
 	m, _ = m.Update(tea.MouseMsg{X: 5, Y: 6, Button: tea.MouseButtonWheelDown})
 	m, _ = m.Update(tea.MouseMsg{X: 5, Y: 6, Button: tea.MouseButtonWheelUp})
 	m, _ = m.Update(tea.MouseMsg{X: 80, Y: 10, Button: tea.MouseButtonWheelDown})
 	m, _ = m.Update(tea.MouseMsg{X: 80, Y: 10, Button: tea.MouseButtonWheelUp})
 	// Clic retour onglet Clés
-	m, _ = m.Update(tea.MouseMsg{X: 20, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m, _ = m.Update(tea.MouseMsg{X: 14, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	if m.(model).tab != tabKeys {
 		t.Fatal("clic sur onglet Clés aurait dû revenir sur tabKeys")
 	}

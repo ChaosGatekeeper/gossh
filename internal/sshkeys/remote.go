@@ -94,6 +94,18 @@ func SSHTunnelCmd(privPath, alias, directTarget, sshPort, localPort, remoteHost,
 	return exec.Command("ssh", args...)
 }
 
+// SSHMultiTunnelCmd prépare une seule session SSH avec 1 ou plusieurs redirections `-L`.
+func SSHMultiTunnelCmd(host string, forwardSpecs []string) *exec.Cmd {
+	args := []string{"-N", "-o", "ExitOnForwardFailure=yes"}
+	for _, spec := range forwardSpecs {
+		if s := strings.TrimSpace(spec); s != "" {
+			args = append(args, "-L", s)
+		}
+	}
+	args = append(args, strings.TrimSpace(host))
+	return exec.Command("ssh", args...)
+}
+
 // CopyToClipboard copie du texte dans le presse-papiers du système (macOS, Windows, Linux).
 func CopyToClipboard(text string) error {
 	var cmd *exec.Cmd

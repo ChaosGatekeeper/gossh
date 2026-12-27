@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"gossh/internal/sshconfig"
 	"gossh/internal/sshkeys"
+	"gossh/internal/tunnelstore"
 	"strings"
 	"time"
 
@@ -17,7 +18,20 @@ type activeTab int
 const (
 	tabKeys activeTab = iota
 	tabHosts
+	tabServers
 )
+
+type serverItemKind int
+
+const (
+	serverItemTunnel serverItemKind = iota
+	serverItemHost
+)
+
+type serverListItem struct {
+	kind  serverItemKind
+	index int // index dans m.tunnels ou m.hosts
+}
 
 type uiMode int
 
@@ -30,8 +44,10 @@ const (
 	modeCreate
 	modeDelete
 	modeDeleteHost
+	modeDeleteTunnel
 	modeConnect
 	modeTunnel
+	modeMultiTunnel
 	modeAddHost
 	modeDeploy
 	modeTest
@@ -49,6 +65,7 @@ const (
 type dataLoadedMsg struct {
 	keys         []sshkeys.KeyInfo
 	hosts        []sshconfig.HostEntry
+	tunnels      []tunnelstore.TunnelProfile
 	configExists bool
 	sshDir       string
 	selectKey    string
@@ -122,6 +139,10 @@ type model struct {
 	filteredHosts []int
 	hostCursor    int
 	hostOffset    int
+	tunnels       []tunnelstore.TunnelProfile
+	serverItems   []serverListItem
+	serverCursor  int
+	serverOffset  int
 	filterInput   textinput.Model
 	detailVP      viewport.Model
 	splash        splashState
@@ -129,6 +150,7 @@ type model struct {
 	palette       actionPalette
 	connect       connectModal
 	tunnel        tunnelModal
+	multiTunnel   multiTunnelModal
 	addHost       hostModal
 	deploy        deployModal
 	testConn      testModal
@@ -184,9 +206,11 @@ func loadDataCmd(selectKey, selectHost string) tea.Cmd {
 			return dataLoadedMsg{keys: keys, sshDir: sshDir, err: err}
 		}
 		hosts, configExists, _ := sshconfig.ListAllHosts(sshDir, home)
+		tunnels, _ := tunnelstore.Load(sshDir)
 		return dataLoadedMsg{
 			keys:         keys,
 			hosts:        hosts,
+			tunnels:      tunnels,
 			configExists: configExists,
 			sshDir:       sshDir,
 			selectKey:    selectKey,
@@ -297,7 +321,38 @@ func (m *model) applyFilter(preserveKey, preserveHost string) {
 		m.hostCursor = max(0, len(m.filteredHosts)-1)
 	}
 
+	// Construit la liste combinée de l'onglet Serveurs (Tunnels récents + Serveurs concrets)
+	m.serverItems = m.serverItems[:0]
+	for i, t := range m.tunnels {
+		if q == "" || matchesTunnel(t, q) {
+			m.serverItems = append(m.serverItems, serverListItem{kind: serverItemTunnel, index: i})
+		}
+	}
+	for i, h := range m.hosts {
+		if h.IsWildcard {
+			continue
+		}
+		if q == "" || matchesHost(h, q) {
+			m.serverItems = append(m.serverItems, serverListItem{kind: serverItemHost, index: i})
+		}
+	}
+	if m.serverCursor >= len(m.serverItems) {
+		m.serverCursor = max(0, len(m.serverItems)-1)
+	}
+
 	m.ensureCursorVisible()
+}
+
+func matchesTunnel(t tunnelstore.TunnelProfile, q string) bool {
+	if strings.Contains(strings.ToLower(t.Name), q) || strings.Contains(strings.ToLower(t.Host), q) {
+		return true
+	}
+	for _, f := range t.Forwards {
+		if strings.Contains(strings.ToLower(f.Spec()), q) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesKey(k sshkeys.KeyInfo, q string) bool {
@@ -337,6 +392,29 @@ func (m model) selectedHost() (sshconfig.HostEntry, bool) {
 	return m.hosts[m.filteredHosts[m.hostCursor]], true
 }
 
+func (m model) selectedServerItem() (serverListItem, bool) {
+	if len(m.serverItems) == 0 || m.serverCursor < 0 || m.serverCursor >= len(m.serverItems) {
+		return serverListItem{}, false
+	}
+	item := m.serverItems[m.serverCursor]
+	if item.kind == serverItemTunnel && (item.index < 0 || item.index >= len(m.tunnels)) {
+		return serverListItem{}, false
+	}
+	if item.kind == serverItemHost && (item.index < 0 || item.index >= len(m.hosts)) {
+		return serverListItem{}, false
+	}
+	return item, true
+}
+
+func (m model) findHostByAlias(alias string) (sshconfig.HostEntry, bool) {
+	for _, h := range m.hosts {
+		if !h.IsWildcard && h.FirstAlias() == alias {
+			return h, true
+		}
+	}
+	return sshconfig.HostEntry{}, false
+}
+
 func (m model) findKeyByName(name string) (sshkeys.KeyInfo, bool) {
 	for _, k := range m.keys {
 		if k.Name == name {
@@ -354,6 +432,7 @@ func (m *model) ensureCursorVisible() {
 	vis := m.listVisibleRows()
 	m.keyOffset = clampOffset(m.keyCursor, m.keyOffset, vis)
 	m.hostOffset = clampOffset(m.hostCursor, m.hostOffset, vis)
+	m.serverOffset = clampOffset(m.serverCursor, m.serverOffset, max(2, vis-2))
 }
 
 func clampOffset(cursor, offset, visible int) int {
@@ -374,9 +453,12 @@ func (m *model) syncDetailViewport(resetTop bool) {
 	contentW := max(20, g.rightInnerW-2)
 	m.detailVP.Width = contentW
 	m.detailVP.Height = max(3, g.rightInnerH-2)
-	if m.tab == tabHosts {
+	switch m.tab {
+	case tabHosts:
 		m.detailVP.SetContent(m.buildHostDetailBody(contentW))
-	} else {
+	case tabServers:
+		m.detailVP.SetContent(m.buildServerDetailBody(contentW))
+	default:
 		m.detailVP.SetContent(m.buildKeyDetailBody(contentW))
 	}
 	if resetTop {
@@ -412,6 +494,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.wizard.errMsg = msg.err.Error()
 			return m, nil
+		}
+		if msg.key == nil {
+			m.mode = modeBrowse
+			return m, loadDataCmd("", "")
 		}
 		m.filterInput.SetValue("")
 		m.wizard.setCreated(msg.key)
@@ -479,6 +565,7 @@ func (m model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.keys = msg.keys
 	m.hosts = msg.hosts
+	m.tunnels = msg.tunnels
 	m.configExists = msg.configExists
 	m.sshDir = msg.sshDir
 	m.applyFilter(preserveKey, preserveHost)

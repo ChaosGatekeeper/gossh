@@ -195,7 +195,10 @@ func (p *actionPalette) update(msg tea.Msg) (bool, keyActionID) {
 		}
 		return false, actionNone
 	case "enter":
-		return false, p.items[p.cursor].id
+		if p.cursor >= 0 && p.cursor < len(p.items) {
+			return false, p.items[p.cursor].id
+		}
+		return true, actionNone
 	default:
 		for _, item := range p.items {
 			if keyMsg.String() == item.shortcut {
@@ -302,7 +305,7 @@ func renderHelpModal(maxWidth int) string {
 	b.WriteString(mutedStyle.Render(strings.Repeat("─", innerW)) + "\n\n")
 
 	b.WriteString(sectionTitleStyle.Render("NAVIGATION") + "\n")
-	b.WriteString(row("Tab", "Basculer entre Vue Clés et Vue Hôtes"))
+	b.WriteString(row("Tab", "Basculer entre Clés, Hôtes et Serveurs"))
 	b.WriteString(row("↑ / ↓ · j / k", "Naviguer (ou clic / molette souris)"))
 	b.WriteString(row("PgUp / PgDn", "Scroller le panneau de détails (ou molette)"))
 	b.WriteString(row("/", "Filtrer en direct"))
