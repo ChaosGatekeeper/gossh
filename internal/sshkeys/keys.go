@@ -1,6 +1,7 @@
 package sshkeys
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -54,8 +56,10 @@ type KeyInfo struct {
 	Name         string
 	PubPath      string
 	PrivPath     string
+	HasPub       bool
 	Type         string
 	ShortType    string
+	KeyBits      int
 	KeyBlob      string
 	Fingerprint  string
 	Comment      string
@@ -65,9 +69,11 @@ type KeyInfo struct {
 	HasPrivate   bool
 	PrivPerm     os.FileMode
 	PrivInsecure bool
+	Passphrase   PassphraseStatus
 	AgentStatus  AgentStatus
 	ConfigUsages []sshconfig.HostUsage
 	ConfigExists bool
+	Audit        AuditReport
 }
 
 type CreateOptions struct {
@@ -86,7 +92,7 @@ func SSHDir() (string, string, error) {
 	return filepath.Join(home, ".ssh"), home, nil
 }
 
-// ListAll charge toutes les clés publiques de ~/.ssh avec leur statut agent et config.
+// ListAll charge toutes les clés SSH de ~/.ssh (y compris les clés privées orphelines sans .pub).
 func ListAll() ([]KeyInfo, string, error) {
 	sshDir, home, err := SSHDir()
 	if err != nil {
@@ -99,16 +105,89 @@ func ListAll() ([]KeyInfo, string, error) {
 	}
 
 	agentBlobs, agentOK := loadAgentBlobs()
+	seenNames := make(map[string]bool)
 	keys := make([]KeyInfo, 0, len(pubs))
+
 	for _, pubPath := range pubs {
 		k, err := loadKey(pubPath, sshDir, home, agentBlobs, agentOK)
 		if err != nil {
 			return nil, sshDir, err
 		}
+		seenNames[k.Name] = true
 		keys = append(keys, *k)
 	}
 
+	// Détecte les clés privées orphelines (sans fichier .pub associé)
+	if entries, err := os.ReadDir(sshDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if strings.HasSuffix(name, ".pub") || seenNames[name] || isIgnoredSSHFile(name) {
+				continue
+			}
+			privPath := filepath.Join(sshDir, name)
+			if !isPrivateKeyFile(privPath) {
+				continue
+			}
+			if k, err := loadOrphanPrivateKey(privPath, sshDir, home, agentOK); err == nil {
+				seenNames[k.Name] = true
+				keys = append(keys, *k)
+			}
+		}
+	}
+
+	sort.Slice(keys, func(i, j int) bool {
+		return keys[i].Name < keys[j].Name
+	})
+
 	return keys, sshDir, nil
+}
+
+func isIgnoredSSHFile(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch name {
+	case "config", "known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2", "environment", "rc":
+		return true
+	}
+	return strings.HasPrefix(name, "known_hosts.")
+}
+
+func loadOrphanPrivateKey(privPath, sshDir, home string, agentOK bool) (*KeyInfo, error) {
+	info, err := os.Stat(privPath)
+	if err != nil {
+		return nil, err
+	}
+
+	perm := info.Mode().Perm()
+	status := AgentUnavailable
+	if agentOK {
+		status = AgentNotLoaded
+	}
+
+	usages, configExists, _ := sshconfig.FindKeyUsages(sshDir, home, privPath)
+	k := &KeyInfo{
+		Name:         filepath.Base(privPath),
+		PubPath:      privPath + ".pub",
+		PrivPath:     privPath,
+		HasPub:       false,
+		Type:         "clé privée seule",
+		ShortType:    "sans .pub",
+		Fingerprint:  "(fichier .pub absent)",
+		ModTime:      info.ModTime(),
+		HasPrivate:   true,
+		PrivPerm:     perm,
+		PrivInsecure: perm&0o077 != 0,
+		Passphrase:   DetectPassphrase(privPath),
+		AgentStatus:  status,
+		ConfigUsages: usages,
+		ConfigExists: configExists,
+	}
+	k.Audit = BuildAudit(k)
+	return k, nil
 }
 
 // Get charge une clé spécifique par son nom (avec ou sans .pub).
@@ -150,6 +229,7 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 	fields := strings.Fields(rawPub)
 	keyType := "?"
 	keyBlob := ""
+	keyBits := 0
 	fingerprint := "?"
 	comment := ""
 
@@ -161,6 +241,7 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 		if keyBytes, err := base64.StdEncoding.DecodeString(keyBlob); err == nil {
 			sum := sha256.Sum256(keyBytes)
 			fingerprint = "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+			keyBits = ExtractKeyBits(keyType, keyBytes)
 		}
 	}
 	if len(fields) > 2 {
@@ -171,10 +252,12 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 	hasPrivate := false
 	var privPerm os.FileMode
 	privInsecure := false
+	passStatus := PassphraseUnknown
 	if privInfo, err := os.Stat(privPath); err == nil {
 		hasPrivate = true
 		privPerm = privInfo.Mode().Perm()
 		privInsecure = privPerm&0o077 != 0
+		passStatus = DetectPassphrase(privPath)
 	}
 
 	status := AgentUnavailable
@@ -188,12 +271,14 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 
 	usages, configExists, _ := sshconfig.FindKeyUsages(sshDir, home, pubPath)
 
-	return &KeyInfo{
+	k := &KeyInfo{
 		Name:         strings.TrimSuffix(filepath.Base(pubPath), ".pub"),
 		PubPath:      pubPath,
 		PrivPath:     privPath,
+		HasPub:       true,
 		Type:         keyType,
 		ShortType:    shortKeyType(keyType),
+		KeyBits:      keyBits,
 		KeyBlob:      keyBlob,
 		Fingerprint:  fingerprint,
 		Comment:      comment,
@@ -203,10 +288,13 @@ func loadKey(pubPath, sshDir, home string, agentBlobs map[string]bool, agentOK b
 		HasPrivate:   hasPrivate,
 		PrivPerm:     privPerm,
 		PrivInsecure: privInsecure,
+		Passphrase:   passStatus,
 		AgentStatus:  status,
 		ConfigUsages: usages,
 		ConfigExists: configExists,
-	}, nil
+	}
+	k.Audit = BuildAudit(k)
+	return k, nil
 }
 
 func shortKeyType(t string) string {
@@ -417,12 +505,140 @@ func SSHConnectDirectCmd(privPath, target, port string) *exec.Cmd {
 	return exec.Command("ssh", args...)
 }
 
+// SSHCopyIDCmd prépare `ssh-copy-id -i <pubPath> [-p port] <target>`.
+func SSHCopyIDCmd(pubPath, target, port string) (*exec.Cmd, error) {
+	if _, err := exec.LookPath("ssh-copy-id"); err != nil {
+		return nil, errors.New("ssh-copy-id introuvable dans le PATH")
+	}
+	args := []string{"-i", pubPath}
+	if p := strings.TrimSpace(port); p != "" && p != "22" {
+		args = append(args, "-p", p)
+	}
+	args = append(args, strings.TrimSpace(target))
+	return exec.Command("ssh-copy-id", args...), nil
+}
+
+// TestResult représente le résultat d'un test rapide de connexion SSH.
+type TestResult struct {
+	OK       bool
+	Duration time.Duration
+	Summary  string
+	Details  string
+}
+
+// TestConnection effectue un test rapide et non-interactif (BatchMode=yes, timeout 8s).
+// Si isAlias est true, target est un alias de ~/.ssh/config ; sinon c'est user@host avec la clé privée.
+func TestConnection(k KeyInfo, target, port string, isAlias bool) TestResult {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	args := []string{
+		"-T",
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=6",
+		"-o", "StrictHostKeyChecking=accept-new",
+	}
+	if !isAlias {
+		if !k.HasPrivate {
+			return TestResult{
+				OK:      false,
+				Summary: "Clé privée absente",
+				Details: "Impossible de tester une connexion directe sans la clé privée locale.",
+			}
+		}
+		args = append(args, "-i", k.PrivPath, "-o", "IdentitiesOnly=yes")
+		if p := strings.TrimSpace(port); p != "" && p != "22" {
+			args = append(args, "-p", p)
+		}
+	}
+	args = append(args, strings.TrimSpace(target))
+
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	// Ferme stdin immédiatement pour qu'un shell distant se termine proprement après auth.
+	cmd.Stdin = strings.NewReader("")
+	outBytes, err := cmd.CombinedOutput()
+	dur := time.Since(start)
+	output := strings.TrimSpace(string(outBytes))
+
+	if ctx.Err() == context.DeadlineExceeded {
+		return TestResult{
+			OK:       false,
+			Duration: dur,
+			Summary:  "Délai dépassé (timeout 8s)",
+			Details:  output,
+		}
+	}
+
+	// GitHub, Bitbucket, Codeberg/Forgejo renvoient exit code 1 après une auth réussie sans shell.
+	if err == nil || isNoShellAuthSuccess(output) {
+		summary := "Connexion SSH réussie"
+		if err != nil {
+			summary = "Authentification SSH réussie (sans shell)"
+		}
+		return TestResult{
+			OK:       true,
+			Duration: dur,
+			Summary:  summary,
+			Details:  cleanTestOutput(output),
+		}
+	}
+
+	return TestResult{
+		OK:       false,
+		Duration: dur,
+		Summary:  summarizeSSHError(output, err),
+		Details:  cleanTestOutput(output),
+	}
+}
+
+func isNoShellAuthSuccess(output string) bool {
+	low := strings.ToLower(output)
+	return strings.Contains(low, "successfully authenticated") ||
+		strings.Contains(low, "authenticated via ssh key") ||
+		strings.Contains(low, "welcome to gitlab") ||
+		strings.Contains(low, "you have successfully authenticated")
+}
+
+func summarizeSSHError(output string, err error) string {
+	low := strings.ToLower(output)
+	switch {
+	case strings.Contains(low, "permission denied"):
+		return "Authentification refusée (clé non autorisée ou passphrase requise dans l'agent)"
+	case strings.Contains(low, "could not resolve hostname"):
+		return "Hôte introuvable (DNS)"
+	case strings.Contains(low, "connection refused"):
+		return "Connexion refusée (port fermé)"
+	case strings.Contains(low, "connection timed out"), strings.Contains(low, "operation timed out"):
+		return "Connexion expirée (serveur injoignable)"
+	case strings.Contains(low, "host key verification failed"):
+		return "Vérification de la clé hôte échouée (known_hosts)"
+	default:
+		return "Échec de connexion (" + err.Error() + ")"
+	}
+}
+
+func cleanTestOutput(output string) string {
+	var lines []string
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > 4 {
+		lines = lines[:4]
+	}
+	return strings.Join(lines, "\n")
+}
+
 // NeedsPermFix indique si la clé privée (!= 0600) ou publique (!= 0644) nécessite un chmod.
 func (k KeyInfo) NeedsPermFix() bool {
 	if k.HasPrivate && k.PrivPerm != 0o600 {
 		return true
 	}
-	return k.PubPerm != 0o644
+	return k.HasPub && k.PubPerm != 0o644
 }
 
 // FixPermissions applique 0600 sur la clé privée (si présente) et 0644 sur la clé publique.
@@ -457,11 +673,13 @@ func FixPermissions(k KeyInfo) (bool, error) {
 		changed = changed || c
 	}
 
-	c, err := chmodSafe(k.PubPath, k.PubPerm, 0o644)
-	if err != nil {
-		return changed, fmt.Errorf("chmod %s: %w", k.PubPath, err)
+	if k.HasPub {
+		c, err := chmodSafe(k.PubPath, k.PubPerm, 0o644)
+		if err != nil {
+			return changed, fmt.Errorf("chmod %s: %w", k.PubPath, err)
+		}
+		changed = changed || c
 	}
-	changed = changed || c
 
 	return changed, nil
 }

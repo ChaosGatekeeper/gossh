@@ -83,3 +83,65 @@ func TestCreateListGetAndDelete(t *testing.T) {
 		t.Error("la clé publique aurait dû être supprimée")
 	}
 }
+
+func TestPassphraseDetectionAndOrphanRegen(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Clé protégée par passphrase
+	prot, err := Create(CreateOptions{
+		Name:       "protected_key",
+		Algorithm:  "ed25519",
+		Passphrase: "super-secret-passphrase",
+	})
+	if err != nil {
+		t.Fatalf("Create protected: %v", err)
+	}
+	if prot.Passphrase != PassphraseProtected {
+		t.Errorf("attendait PassphraseProtected, reçu %v", prot.Passphrase)
+	}
+	if prot.KeyBits != 256 {
+		t.Errorf("attendait KeyBits=256, reçu %d", prot.KeyBits)
+	}
+	if prot.Audit.Level != HealthGood {
+		t.Errorf("attendait HealthGood pour clé protégée 0600, reçu %v (%+v)", prot.Audit.Level, prot.Audit.Issues)
+	}
+
+	// Clé sans passphrase -> supprime le .pub pour tester détection orpheline + régénération
+	unprot, err := Create(CreateOptions{
+		Name:      "orphan_key",
+		Algorithm: "ed25519",
+	})
+	if err != nil {
+		t.Fatalf("Create orphan: %v", err)
+	}
+	if unprot.Passphrase != PassphraseNone {
+		t.Errorf("attendait PassphraseNone, reçu %v", unprot.Passphrase)
+	}
+	if err := os.Remove(unprot.PubPath); err != nil {
+		t.Fatal(err)
+	}
+
+	keys, _, err := ListAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundOrphan *KeyInfo
+	for i := range keys {
+		if keys[i].Name == "orphan_key" {
+			foundOrphan = &keys[i]
+		}
+	}
+	if foundOrphan == nil || foundOrphan.HasPub || !foundOrphan.HasPrivate {
+		t.Fatalf("attendait orphan_key sans .pub, reçu %+v", foundOrphan)
+	}
+
+	// Régénère le .pub depuis la clé privée
+	regen, err := RegeneratePubKey(foundOrphan.PrivPath)
+	if err != nil {
+		t.Fatalf("RegeneratePubKey a échoué: %v", err)
+	}
+	if !regen.HasPub || regen.Type != "ssh-ed25519" {
+		t.Fatalf("clé régénérée inattendue: %+v", regen)
+	}
+}

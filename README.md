@@ -1,20 +1,29 @@
 # gossh
 
-CLI & TUI interactif en Go pour gérer ses clés SSH simplement depuis `~/.ssh`.
+CLI & TUI interactif en Go (thème Mistral AI) pour gérer ses clés SSH, ses hôtes `~/.ssh/config`, ses tunnels et son audit sécurité.
 
 ## Prérequis
 
 - Go 1.21+
-- `ssh-keygen` et `ssh-add` (inclus sur macOS / Linux)
+- `ssh`, `ssh-keygen`, `ssh-add`, `ssh-copy-id` (inclus sur macOS / Linux)
 
-## Installation & Build
+## Installation globale
 
 ```sh
-# Compiler dans ./bin/gossh
-make build
-
-# Ou installer directement dans $GOPATH/bin
+# Installer globalement dans $(go env GOPATH)/bin/gossh
 make install
+
+# Vérifier
+gossh --version
+```
+
+*(Si `gossh` n'est pas trouvé dans ton shell, ajoute `export PATH="$PATH:$(go env GOPATH)/bin"` dans `~/.zshrc`.)*
+
+Pour compiler localement uniquement :
+
+```sh
+make build
+./bin/gossh
 ```
 
 ## Utilisation
@@ -24,49 +33,53 @@ make install
 Lance simplement `gossh` sans arguments :
 
 ```sh
-./bin/gossh
+gossh
 ```
 
-Raccourcis disponibles dans l'interface :
+Raccourcis principaux :
 
-- `↑` / `↓` (ou `j` / `k` ou clic / molette souris) : naviguer dans les clés avec détail en direct (`~/.ssh/config` + Agent SSH)
-- `J` / `K` (ou `PgUp` / `PgDn` ou molette sur le panneau droit) : scroller dans le panneau de détails
-- `Entrée` ou `s` : lancer une session SSH directement (hôte `~/.ssh/config` ou saisie `user@host`)
-- `/` : filtrer en direct par nom, type, commentaire ou hôte
-- `c` : copier la clé publique dans le presse-papiers (`pbcopy`)
-- `a` : charger / décharger la clé dans `ssh-agent`
-- `p` : corriger les permissions en 1 touche (`0600` privée / `0644` publique)
-- `n` : créer une nouvelle clé (wizard : nom → algorithme → commentaire → passphrase)
-- `d` : supprimer la clé sélectionnée (avec confirmation)
-- `r` : rafraîchir la liste et l'agent SSH
+- `Tab` : basculer entre **Vue Clés** et **Vue Hôtes (`~/.ssh/config`)** (ou clic sur les onglets)
+- `↑` / `↓` (ou `j` / `k` ou clic / molette souris) : naviguer avec panneau de détails scrollable
+- `Entrée` (ou `Espace`) : ouvrir la **palette d'actions contextuelle** :
+  - **Connexion & Serveurs** : Session SSH (`s`), Tunnel Port Forwarding `-L` (`f`), Test rapide (`t`), Déploiement `ssh-copy-id` (`u`), Associer un hôte (`h`)
+  - **Clé & Sécurité** : Copier `.pub` (`c`), Régénérer `.pub` orpheline (`g`), Agent SSH (`a`), Changer passphrase (`m`), Corriger permissions `0600/0644` (`p`)
+  - **Zone Danger** : Supprimer clé / hôte (`d`) avec confirmation
+- `n` : créer une nouvelle clé (wizard complet + option `h` pour l'associer à un hôte) ou ajouter un hôte
+- `/` : filtrer en direct
+- `?` : afficher l'aide complète
 - `q` : quitter
 
 ### Commandes CLI directes
 
 ```sh
 # Lister toutes les clés SSH présentes dans ~/.ssh
-./bin/gossh list
-./bin/gossh ls
+gossh list
+gossh ls
 
-# Voir une clé en détail (avec ou sans .pub)
-./bin/gossh view -n id_ed25519
-./bin/gossh cat -n id_ed25519.pub
+# Voir une clé en détail (avec passphrase, agent SSH et ~/.ssh/config)
+gossh view -n id_ed25519
+gossh cat -n id_ed25519.pub
 
 # Créer une nouvelle clé directement en CLI
-./bin/gossh create -n ma_cle -t ed25519 -c "moi@machine"
+gossh create -n ma_cle -t ed25519 -c "moi@machine"
+
+# Afficher la version
+gossh --version
 ```
 
 ## Structure du projet
 
 ```text
 .
-├── main.go                    # Point d'entrée (TUI par défaut + sous-commandes CLI)
+├── main.go                    # Point d'entrée (TUI par défaut, --version et sous-commandes CLI)
 ├── internal/
-│   ├── sshkeys/keys.go        # Cœur métier (lecture, création ssh-keygen, agent, clipboard, suppression)
-│   ├── sshconfig/config.go    # Parsing de ~/.ssh/config et directives Include
-│   ├── tui/                   # Interface interactive Bubble Tea + Lip Gloss
-│   ├── list/list.go           # Commande CLI list (tableau formaté)
-│   ├── view/view.go           # Commande CLI view (fiche détaillée)
+│   ├── sshkeys/
+│   │   ├── keys.go            # Cœur métier (lecture, création, agent, clipboard, deploy, test, suppression)
+│   │   └── audit.go           # Audit sécurité (passphrase, bits RSA, orphelines, regen .pub, tunnels)
+│   ├── sshconfig/config.go    # Lecture/écriture/suppression de ~/.ssh/config et directives Include
+│   ├── tui/                   # Interface Bubble Tea + Lip Gloss (thème Mistral AI, onglets, modals)
+│   ├── list/list.go           # Commande CLI list
+│   ├── view/view.go           # Commande CLI view
 │   └── create/create.go       # Commande CLI create
 ├── Makefile
 ├── go.mod

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"gossh/internal/sshconfig"
 	"gossh/internal/sshkeys"
 	"path/filepath"
 	"strings"
@@ -14,14 +15,28 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+type activeTab int
+
+const (
+	tabKeys activeTab = iota
+	tabHosts
+)
+
 type uiMode int
 
 const (
 	modeBrowse uiMode = iota
 	modeFilter
+	modeActions
+	modeHelp
 	modeCreate
 	modeDelete
+	modeDeleteHost
 	modeConnect
+	modeTunnel
+	modeAddHost
+	modeDeploy
+	modeTest
 )
 
 type toastKind int
@@ -33,11 +48,14 @@ const (
 	toastInfo
 )
 
-type keysLoadedMsg struct {
-	keys       []sshkeys.KeyInfo
-	sshDir     string
-	selectName string
-	err        error
+type dataLoadedMsg struct {
+	keys         []sshkeys.KeyInfo
+	hosts        []sshconfig.HostEntry
+	configExists bool
+	sshDir       string
+	selectKey    string
+	selectHost   string
+	err          error
 }
 
 type keyCreatedMsg struct {
@@ -50,7 +68,23 @@ type agentAddFinishedMsg struct {
 	err     error
 }
 
+type passphraseFinishedMsg struct {
+	keyName string
+	err     error
+}
+
 type sshSessionFinishedMsg struct {
+	keyName string
+	label   string
+	err     error
+}
+
+type tunnelFinishedMsg struct {
+	label string
+	err   error
+}
+
+type deployFinishedMsg struct {
 	keyName string
 	label   string
 	err     error
@@ -70,29 +104,40 @@ type layoutGeometry struct {
 	leftInnerH  int
 	rightInnerW int
 	rightInnerH int
-	listStartY  int // ligne Y absolue du premier élément de la liste
-	detailX     int // colonne X absolue du début du panneau détail
-	detailY     int // ligne Y absolue du début du panneau détail
+	listStartY  int
+	detailX     int
+	detailY     int
 }
 
 type model struct {
-	mode        uiMode
-	width       int
-	height      int
-	sshDir      string
-	keys        []sshkeys.KeyInfo
-	filtered    []int // indices dans keys
-	cursor      int
-	listOffset  int
-	filterInput textinput.Model
-	detailVP    viewport.Model
-	wizard      createWizard
-	connect     connectModal
-	deleteYes   bool
-	toast       string
-	toastKind   toastKind
-	toastID     int
-	busy        bool
+	tab           activeTab
+	mode          uiMode
+	width         int
+	height        int
+	sshDir        string
+	keys          []sshkeys.KeyInfo
+	filteredKeys  []int
+	keyCursor     int
+	keyOffset     int
+	hosts         []sshconfig.HostEntry
+	configExists  bool
+	filteredHosts []int
+	hostCursor    int
+	hostOffset    int
+	filterInput   textinput.Model
+	detailVP      viewport.Model
+	wizard        createWizard
+	palette       actionPalette
+	connect       connectModal
+	tunnel        tunnelModal
+	addHost       hostModal
+	deploy        deployModal
+	testConn      testModal
+	deleteYes     bool
+	toast         string
+	toastKind     toastKind
+	toastID       int
+	busy          bool
 }
 
 // Run lance l'interface interactive plein écran Bubble Tea avec support souris.
@@ -105,13 +150,14 @@ func Run() error {
 
 func initialModel() model {
 	fi := textinput.New()
-	fi.Placeholder = "filtrer par nom, type, commentaire, host..."
+	fi.Placeholder = "filtrer..."
 	fi.Prompt = "/ "
 	fi.CharLimit = 64
 
 	vp := viewport.New(40, 20)
 
 	return model{
+		tab:         tabKeys,
 		mode:        modeBrowse,
 		filterInput: fi,
 		detailVP:    vp,
@@ -119,17 +165,27 @@ func initialModel() model {
 }
 
 func (m model) Init() tea.Cmd {
-	return loadKeysCmd("")
+	return loadDataCmd("", "")
 }
 
-func loadKeysCmd(selectName string) tea.Cmd {
+func loadDataCmd(selectKey, selectHost string) tea.Cmd {
 	return func() tea.Msg {
 		keys, sshDir, err := sshkeys.ListAll()
-		return keysLoadedMsg{
-			keys:       keys,
-			sshDir:     sshDir,
-			selectName: selectName,
-			err:        err,
+		if err != nil {
+			return dataLoadedMsg{err: err}
+		}
+		_, home, err := sshkeys.SSHDir()
+		if err != nil {
+			return dataLoadedMsg{keys: keys, sshDir: sshDir, err: err}
+		}
+		hosts, configExists, _ := sshconfig.ListAllHosts(sshDir, home)
+		return dataLoadedMsg{
+			keys:         keys,
+			hosts:        hosts,
+			configExists: configExists,
+			sshDir:       sshDir,
+			selectKey:    selectKey,
+			selectHost:   selectHost,
 		}
 	}
 }
@@ -164,7 +220,7 @@ func (m model) computeLayout() layoutGeometry {
 	}
 
 	if m.width >= 82 {
-		leftOuterW := max(28, min(38, m.width*34/100))
+		leftOuterW := max(30, min(40, m.width*34/100))
 		rightOuterW := max(30, m.width-leftOuterW-1)
 		return layoutGeometry{
 			sideBySide:  true,
@@ -176,10 +232,9 @@ func (m model) computeLayout() layoutGeometry {
 			leftInnerH:  bodyH,
 			rightInnerW: rightOuterW - 2,
 			rightInnerH: bodyH,
-			// header(1) + top border(1) + titre(1) + filtre(1) + séparateur(1) = 5
-			listStartY: headerH + 4,
-			detailX:    leftOuterW + 1,
-			detailY:    headerH,
+			listStartY:  headerH + 4,
+			detailX:     leftOuterW + 1,
+			detailY:     headerH,
 		}
 	}
 
@@ -202,29 +257,45 @@ func (m model) computeLayout() layoutGeometry {
 	}
 }
 
-func (m *model) applyFilter(preserveName string) {
+func (m *model) applyFilter(preserveKey, preserveHost string) {
 	q := strings.ToLower(strings.TrimSpace(m.filterInput.Value()))
-	m.filtered = m.filtered[:0]
 
+	m.filteredKeys = m.filteredKeys[:0]
 	for i, k := range m.keys {
 		if q == "" || matchesKey(k, q) {
-			m.filtered = append(m.filtered, i)
+			m.filteredKeys = append(m.filteredKeys, i)
 		}
 	}
-
-	if preserveName != "" {
-		for idx, ki := range m.filtered {
-			if m.keys[ki].Name == preserveName {
-				m.cursor = idx
-				m.ensureCursorVisible()
-				return
+	if preserveKey != "" {
+		for idx, ki := range m.filteredKeys {
+			if m.keys[ki].Name == preserveKey {
+				m.keyCursor = idx
+				break
 			}
 		}
 	}
-
-	if m.cursor >= len(m.filtered) {
-		m.cursor = max(0, len(m.filtered)-1)
+	if m.keyCursor >= len(m.filteredKeys) {
+		m.keyCursor = max(0, len(m.filteredKeys)-1)
 	}
+
+	m.filteredHosts = m.filteredHosts[:0]
+	for i, h := range m.hosts {
+		if q == "" || matchesHost(h, q) {
+			m.filteredHosts = append(m.filteredHosts, i)
+		}
+	}
+	if preserveHost != "" {
+		for idx, hi := range m.filteredHosts {
+			if m.hosts[hi].Host == preserveHost {
+				m.hostCursor = idx
+				break
+			}
+		}
+	}
+	if m.hostCursor >= len(m.filteredHosts) {
+		m.hostCursor = max(0, len(m.filteredHosts)-1)
+	}
+
 	m.ensureCursorVisible()
 }
 
@@ -244,11 +315,34 @@ func matchesKey(k sshkeys.KeyInfo, q string) bool {
 	return false
 }
 
+func matchesHost(h sshconfig.HostEntry, q string) bool {
+	return strings.Contains(strings.ToLower(h.Host), q) ||
+		strings.Contains(strings.ToLower(h.HostName), q) ||
+		strings.Contains(strings.ToLower(h.User), q) ||
+		strings.Contains(strings.ToLower(h.PrimaryKeyName), q)
+}
+
 func (m model) selectedKey() (sshkeys.KeyInfo, bool) {
-	if len(m.filtered) == 0 || m.cursor < 0 || m.cursor >= len(m.filtered) {
+	if len(m.filteredKeys) == 0 || m.keyCursor < 0 || m.keyCursor >= len(m.filteredKeys) {
 		return sshkeys.KeyInfo{}, false
 	}
-	return m.keys[m.filtered[m.cursor]], true
+	return m.keys[m.filteredKeys[m.keyCursor]], true
+}
+
+func (m model) selectedHost() (sshconfig.HostEntry, bool) {
+	if len(m.filteredHosts) == 0 || m.hostCursor < 0 || m.hostCursor >= len(m.filteredHosts) {
+		return sshconfig.HostEntry{}, false
+	}
+	return m.hosts[m.filteredHosts[m.hostCursor]], true
+}
+
+func (m model) findKeyByName(name string) (sshkeys.KeyInfo, bool) {
+	for _, k := range m.keys {
+		if k.Name == name {
+			return k, true
+		}
+	}
+	return sshkeys.KeyInfo{}, false
 }
 
 func (m model) listVisibleRows() int {
@@ -262,14 +356,24 @@ func (m model) listVisibleRows() int {
 
 func (m *model) ensureCursorVisible() {
 	vis := m.listVisibleRows()
-	if m.cursor < m.listOffset {
-		m.listOffset = m.cursor
+	if m.keyCursor < m.keyOffset {
+		m.keyOffset = m.keyCursor
 	}
-	if m.cursor >= m.listOffset+vis {
-		m.listOffset = m.cursor - vis + 1
+	if m.keyCursor >= m.keyOffset+vis {
+		m.keyOffset = m.keyCursor - vis + 1
 	}
-	if m.listOffset < 0 {
-		m.listOffset = 0
+	if m.keyOffset < 0 {
+		m.keyOffset = 0
+	}
+
+	if m.hostCursor < m.hostOffset {
+		m.hostOffset = m.hostCursor
+	}
+	if m.hostCursor >= m.hostOffset+vis {
+		m.hostOffset = m.hostCursor - vis + 1
+	}
+	if m.hostOffset < 0 {
+		m.hostOffset = 0
 	}
 }
 
@@ -279,12 +383,15 @@ func (m *model) syncDetailViewport(resetTop bool) {
 	}
 	g := m.computeLayout()
 	contentW := max(20, g.rightInnerW-2)
-	// Réserve 2 lignes pour l'en-tête fixe du panneau détail (titre + séparateur)
 	vpH := max(3, g.rightInnerH-2)
 
 	m.detailVP.Width = contentW
 	m.detailVP.Height = vpH
-	m.detailVP.SetContent(m.buildDetailBody(contentW))
+	if m.tab == tabHosts {
+		m.detailVP.SetContent(m.buildHostDetailBody(contentW))
+	} else {
+		m.detailVP.SetContent(m.buildKeyDetailBody(contentW))
+	}
 	if resetTop {
 		m.detailVP.GotoTop()
 	}
@@ -299,21 +406,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncDetailViewport(false)
 		return m, nil
 
-	case keysLoadedMsg:
+	case dataLoadedMsg:
 		m.busy = false
 		if msg.err != nil {
 			return m, m.setToast(toastError, "Erreur : "+msg.err.Error())
 		}
-		preserve := msg.selectName
-		if preserve == "" {
+		preserveKey := msg.selectKey
+		if preserveKey == "" {
 			if cur, ok := m.selectedKey(); ok {
-				preserve = cur.Name
+				preserveKey = cur.Name
+			}
+		}
+		preserveHost := msg.selectHost
+		if preserveHost == "" {
+			if cur, ok := m.selectedHost(); ok {
+				preserveHost = cur.Host
 			}
 		}
 		m.keys = msg.keys
+		m.hosts = msg.hosts
+		m.configExists = msg.configExists
 		m.sshDir = msg.sshDir
-		m.applyFilter(preserve)
-		m.syncDetailViewport(msg.selectName != "")
+		m.applyFilter(preserveKey, preserveHost)
+		m.syncDetailViewport(msg.selectKey != "" || msg.selectHost != "")
 		return m, nil
 
 	case keyCreatedMsg:
@@ -322,36 +437,75 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.wizard.errMsg = msg.err.Error()
 			return m, nil
 		}
-		m.mode = modeBrowse
 		m.filterInput.SetValue("")
-		return m, tea.Batch(
-			loadKeysCmd(msg.key.Name),
-			m.setToast(toastSuccess, fmt.Sprintf("✓ Clé %s créée avec succès !", msg.key.Name)),
-		)
+		m.wizard.setCreated(msg.key)
+		return m, loadDataCmd(msg.key.Name, "")
 
 	case agentAddFinishedMsg:
 		if msg.err != nil {
 			return m, tea.Batch(
-				loadKeysCmd(msg.keyName),
+				loadDataCmd(msg.keyName, ""),
 				m.setToast(toastError, "ssh-add : "+msg.err.Error()),
 			)
 		}
 		return m, tea.Batch(
-			loadKeysCmd(msg.keyName),
+			loadDataCmd(msg.keyName, ""),
 			m.setToast(toastSuccess, fmt.Sprintf("✓ Clé %s chargée dans ssh-agent", msg.keyName)),
+		)
+
+	case passphraseFinishedMsg:
+		if msg.err != nil {
+			return m, tea.Batch(
+				loadDataCmd(msg.keyName, ""),
+				m.setToast(toastInfo, "Changement de passphrase annulé ou échoué"),
+			)
+		}
+		return m, tea.Batch(
+			loadDataCmd(msg.keyName, ""),
+			m.setToast(toastSuccess, fmt.Sprintf("✓ Passphrase mise à jour pour %s", msg.keyName)),
 		)
 
 	case sshSessionFinishedMsg:
 		if msg.err != nil {
 			return m, tea.Batch(
-				loadKeysCmd(msg.keyName),
+				loadDataCmd(msg.keyName, ""),
 				m.setToast(toastInfo, fmt.Sprintf("Session SSH (%s) fermée (%v)", msg.label, msg.err)),
 			)
 		}
 		return m, tea.Batch(
-			loadKeysCmd(msg.keyName),
+			loadDataCmd(msg.keyName, ""),
 			m.setToast(toastSuccess, fmt.Sprintf("✓ Session SSH (%s) terminée", msg.label)),
 		)
+
+	case tunnelFinishedMsg:
+		if msg.err != nil {
+			return m, tea.Batch(
+				loadDataCmd("", ""),
+				m.setToast(toastInfo, fmt.Sprintf("Tunnel fermé (%s)", msg.label)),
+			)
+		}
+		return m, tea.Batch(
+			loadDataCmd("", ""),
+			m.setToast(toastSuccess, fmt.Sprintf("✓ Tunnel fermé (%s)", msg.label)),
+		)
+
+	case deployFinishedMsg:
+		if msg.err != nil {
+			return m, tea.Batch(
+				loadDataCmd(msg.keyName, ""),
+				m.setToast(toastError, fmt.Sprintf("Déploiement vers %s échoué (%v)", msg.label, msg.err)),
+			)
+		}
+		return m, tea.Batch(
+			loadDataCmd(msg.keyName, ""),
+			m.setToast(toastSuccess, fmt.Sprintf("✓ Clé %s déployée sur %s !", msg.keyName, msg.label)),
+		)
+
+	case testConnFinishedMsg:
+		if m.mode == modeTest {
+			m.testConn.setResult(msg.result)
+		}
+		return m, nil
 
 	case clearToastMsg:
 		if msg.id == m.toastID {
@@ -363,12 +517,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch m.mode {
+	case modeActions:
+		return m.updateActions(msg)
+	case modeHelp:
+		return m.updateHelp(msg)
 	case modeCreate:
 		return m.updateCreate(msg)
 	case modeDelete:
 		return m.updateDelete(msg)
+	case modeDeleteHost:
+		return m.updateDeleteHost(msg)
 	case modeConnect:
 		return m.updateConnect(msg)
+	case modeTunnel:
+		return m.updateTunnel(msg)
+	case modeAddHost:
+		return m.updateAddHost(msg)
+	case modeDeploy:
+		return m.updateDeploy(msg)
+	case modeTest:
+		return m.updateTest(msg)
 	case modeFilter:
 		return m.updateFilter(msg)
 	default:
@@ -390,42 +558,72 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 
+	case "tab", "shift+tab":
+		if m.tab == tabKeys {
+			m.tab = tabHosts
+		} else {
+			m.tab = tabKeys
+		}
+		m.syncDetailViewport(true)
+		return m, nil
+
 	case "up", "k":
-		if m.cursor > 0 {
-			m.cursor--
-			m.ensureCursorVisible()
-			m.syncDetailViewport(true)
+		if m.tab == tabKeys {
+			if m.keyCursor > 0 {
+				m.keyCursor--
+				m.ensureCursorVisible()
+				m.syncDetailViewport(true)
+			}
+		} else {
+			if m.hostCursor > 0 {
+				m.hostCursor--
+				m.ensureCursorVisible()
+				m.syncDetailViewport(true)
+			}
 		}
 		return m, nil
 
 	case "down", "j":
-		if m.cursor < len(m.filtered)-1 {
-			m.cursor++
-			m.ensureCursorVisible()
-			m.syncDetailViewport(true)
+		if m.tab == tabKeys {
+			if m.keyCursor < len(m.filteredKeys)-1 {
+				m.keyCursor++
+				m.ensureCursorVisible()
+				m.syncDetailViewport(true)
+			}
+		} else {
+			if m.hostCursor < len(m.filteredHosts)-1 {
+				m.hostCursor++
+				m.ensureCursorVisible()
+				m.syncDetailViewport(true)
+			}
 		}
 		return m, nil
 
-	case "g", "home":
-		m.cursor = 0
+	case "home":
+		if m.tab == tabKeys {
+			m.keyCursor = 0
+		} else {
+			m.hostCursor = 0
+		}
 		m.ensureCursorVisible()
 		m.syncDetailViewport(true)
 		return m, nil
 
-	case "G", "end":
-		if len(m.filtered) > 0 {
-			m.cursor = len(m.filtered) - 1
-			m.ensureCursorVisible()
-			m.syncDetailViewport(true)
+	case "end":
+		if m.tab == tabKeys && len(m.filteredKeys) > 0 {
+			m.keyCursor = len(m.filteredKeys) - 1
+		} else if m.tab == tabHosts && len(m.filteredHosts) > 0 {
+			m.hostCursor = len(m.filteredHosts) - 1
 		}
+		m.ensureCursorVisible()
+		m.syncDetailViewport(true)
 		return m, nil
 
-	// Scroll du panneau de détails
-	case "J", "pgdown", "ctrl+d":
+	case "pgdown", "ctrl+d":
 		m.detailVP.LineDown(3)
 		return m, nil
 
-	case "K", "pgup", "ctrl+u":
+	case "pgup", "ctrl+u":
 		m.detailVP.LineUp(3)
 		return m, nil
 
@@ -436,37 +634,124 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case "esc":
 		if m.filterInput.Value() != "" {
-			curName := ""
-			if k, ok := m.selectedKey(); ok {
-				curName = k.Name
-			}
 			m.filterInput.SetValue("")
-			m.applyFilter(curName)
+			m.applyFilter("", "")
 			m.syncDetailViewport(true)
 		}
 		return m, nil
 
 	case "r":
-		curName := ""
-		if k, ok := m.selectedKey(); ok {
-			curName = k.Name
-		}
 		return m, tea.Batch(
-			loadKeysCmd(curName),
-			m.setToast(toastInfo, "Liste et agent SSH rafraîchis"),
+			loadDataCmd("", ""),
+			m.setToast(toastInfo, "Clés, hôtes et agent SSH rafraîchis"),
 		)
 
-	case "c":
+	case "?":
+		m.mode = modeHelp
+		return m, nil
+
+	case "enter", " ":
+		if m.tab == tabKeys {
+			k, ok := m.selectedKey()
+			if !ok {
+				return m, nil
+			}
+			m.palette = newKeyActionPalette(k)
+			m.mode = modeActions
+			return m, nil
+		}
+		h, ok := m.selectedHost()
+		if !ok {
+			return m, nil
+		}
+		m.palette = newHostActionPalette(h)
+		m.mode = modeActions
+		return m, nil
+
+	case "n":
+		if m.tab == tabKeys {
+			m.wizard = newCreateWizard(m.sshDir)
+			m.mode = modeCreate
+			return m, m.wizard.focusCurrent()
+		}
+		return m.executeAction(actionHostAdd)
+	}
+
+	// Raccourcis directs contextuels par onglet
+	if m.tab == tabKeys {
+		switch keyMsg.String() {
+		case "s":
+			return m.executeAction(actionSSH)
+		case "f":
+			return m.executeAction(actionTunnel)
+		case "t":
+			return m.executeAction(actionTest)
+		case "u":
+			return m.executeAction(actionDeploy)
+		case "h":
+			return m.executeAction(actionAddHost)
+		case "c":
+			return m.executeAction(actionCopy)
+		case "g":
+			return m.executeAction(actionRegenPub)
+		case "a":
+			return m.executeAction(actionAgent)
+		case "m":
+			return m.executeAction(actionChangePass)
+		case "p":
+			return m.executeAction(actionFixPerms)
+		case "d":
+			return m.executeAction(actionDelete)
+		}
+	} else {
+		switch keyMsg.String() {
+		case "s":
+			return m.executeAction(actionHostSSH)
+		case "f":
+			return m.executeAction(actionHostTunnel)
+		case "t":
+			return m.executeAction(actionHostTest)
+		case "g":
+			return m.executeAction(actionHostJumpKey)
+		case "d":
+			return m.executeAction(actionHostDelete)
+		}
+	}
+
+	return m, nil
+}
+
+func (m model) executeAction(act keyActionID) (tea.Model, tea.Cmd) {
+	switch act {
+	// --- Actions Vue Clés ---
+	case actionCopy:
 		k, ok := m.selectedKey()
 		if !ok {
 			return m, nil
+		}
+		if !k.HasPub {
+			return m, m.setToast(toastError, "Fichier .pub absent : utilise [g] pour le régénérer")
 		}
 		if err := sshkeys.CopyToClipboard(k.RawPub); err != nil {
 			return m, m.setToast(toastError, err.Error())
 		}
 		return m, m.setToast(toastSuccess, fmt.Sprintf("✓ Clé publique %s copiée dans le presse-papiers !", k.Name))
 
-	case "p":
+	case actionRegenPub:
+		k, ok := m.selectedKey()
+		if !ok || k.HasPub || !k.HasPrivate {
+			return m, nil
+		}
+		regen, err := sshkeys.RegeneratePubKey(k.PrivPath)
+		if err != nil {
+			return m, m.setToast(toastError, "Régénération impossible (passphrase requise ?) : "+err.Error())
+		}
+		return m, tea.Batch(
+			loadDataCmd(regen.Name, ""),
+			m.setToast(toastSuccess, fmt.Sprintf("✓ Fichier %s.pub régénéré avec succès !", regen.Name)),
+		)
+
+	case actionFixPerms:
 		k, ok := m.selectedKey()
 		if !ok {
 			return m, nil
@@ -478,16 +763,22 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !changed {
 			return m, m.setToast(toastInfo, fmt.Sprintf("Permissions de %s déjà conformes (0600 / 0644)", k.Name))
 		}
-		msgTxt := fmt.Sprintf("✓ Permissions corrigées pour %s (pub 0644)", k.Name)
-		if k.HasPrivate {
-			msgTxt = fmt.Sprintf("✓ Permissions corrigées pour %s (privée 0600, pub 0644)", k.Name)
-		}
 		return m, tea.Batch(
-			loadKeysCmd(k.Name),
-			m.setToast(toastSuccess, msgTxt),
+			loadDataCmd(k.Name, ""),
+			m.setToast(toastSuccess, fmt.Sprintf("✓ Permissions corrigées pour %s", k.Name)),
 		)
 
-	case "s", "enter":
+	case actionChangePass:
+		k, ok := m.selectedKey()
+		if !ok || !k.HasPrivate {
+			return m, m.setToast(toastError, "Clé privée absente")
+		}
+		cmd := sshkeys.ChangePassphraseCmd(k.PrivPath)
+		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+			return passphraseFinishedMsg{keyName: k.Name, err: err}
+		})
+
+	case actionSSH:
 		k, ok := m.selectedKey()
 		if !ok {
 			return m, nil
@@ -496,7 +787,46 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mode = modeConnect
 		return m, m.connect.focusCurrent()
 
-	case "a":
+	case actionTunnel:
+		k, ok := m.selectedKey()
+		if !ok {
+			return m, nil
+		}
+		m.tunnel = newTunnelModalForKey(k)
+		m.mode = modeTunnel
+		return m, m.tunnel.focusCurrent()
+
+	case actionAddHost:
+		k, ok := m.selectedKey()
+		if !ok {
+			return m, nil
+		}
+		m.addHost = newHostModal(k, m.sshDir)
+		m.mode = modeAddHost
+		return m, m.addHost.focusCurrent()
+
+	case actionDeploy:
+		k, ok := m.selectedKey()
+		if !ok {
+			return m, nil
+		}
+		if !k.HasPub {
+			return m, m.setToast(toastError, "Fichier .pub absent : régénère-le d'abord avec [g]")
+		}
+		m.deploy = newDeployModal(k)
+		m.mode = modeDeploy
+		return m, m.deploy.focusCurrent()
+
+	case actionTest:
+		k, ok := m.selectedKey()
+		if !ok {
+			return m, nil
+		}
+		m.testConn = newTestModal(k)
+		m.mode = modeTest
+		return m, m.testConn.focusCurrent()
+
+	case actionAgent:
 		k, ok := m.selectedKey()
 		if !ok {
 			return m, nil
@@ -509,7 +839,7 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.setToast(toastError, err.Error())
 			}
 			return m, tea.Batch(
-				loadKeysCmd(k.Name),
+				loadDataCmd(k.Name, ""),
 				m.setToast(toastSuccess, fmt.Sprintf("✓ Clé %s déchargée de ssh-agent", k.Name)),
 			)
 		}
@@ -521,17 +851,75 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return agentAddFinishedMsg{keyName: k.Name, err: err}
 		})
 
-	case "n":
-		m.wizard = newCreateWizard(m.sshDir)
-		m.mode = modeCreate
-		return m, m.wizard.focusCurrent()
-
-	case "d":
+	case actionDelete:
 		if _, ok := m.selectedKey(); !ok {
 			return m, nil
 		}
 		m.deleteYes = false
 		m.mode = modeDelete
+		return m, nil
+
+	// --- Actions Vue Hôtes ---
+	case actionHostSSH:
+		h, ok := m.selectedHost()
+		if !ok || h.IsWildcard {
+			return m, m.setToast(toastError, "Impossible de se connecter à un bloc wildcard (*)")
+		}
+		alias := h.FirstAlias()
+		cmd := sshkeys.SSHConnectHostCmd(alias)
+		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+			return sshSessionFinishedMsg{keyName: h.PrimaryKeyName, label: alias, err: err}
+		})
+
+	case actionHostTunnel:
+		h, ok := m.selectedHost()
+		if !ok || h.IsWildcard {
+			return m, m.setToast(toastError, "Tunnel impossible sur un bloc wildcard (*)")
+		}
+		m.tunnel = newTunnelModalForHost(h.FirstAlias())
+		m.mode = modeTunnel
+		return m, m.tunnel.focusCurrent()
+
+	case actionHostTest:
+		h, ok := m.selectedHost()
+		if !ok || h.IsWildcard {
+			return m, m.setToast(toastError, "Test impossible sur un bloc wildcard (*)")
+		}
+		tm, cmd := newTestModalForHost(h.FirstAlias())
+		m.testConn = tm
+		m.mode = modeTest
+		return m, cmd
+
+	case actionHostJumpKey:
+		h, ok := m.selectedHost()
+		if !ok || h.PrimaryKeyName == "" {
+			return m, m.setToast(toastInfo, "Aucune clé locale ~/.ssh associée à cet hôte")
+		}
+		m.tab = tabKeys
+		m.filterInput.SetValue("")
+		m.applyFilter(h.PrimaryKeyName, "")
+		m.syncDetailViewport(true)
+		return m, nil
+
+	case actionHostAdd:
+		defaultKey := ""
+		if len(m.keys) > 0 {
+			defaultKey = m.keys[0].Name
+		}
+		m.addHost = newHostModalGeneric(defaultKey, m.sshDir)
+		m.mode = modeAddHost
+		return m, m.addHost.focusCurrent()
+
+	case actionHostDelete:
+		h, ok := m.selectedHost()
+		if !ok {
+			return m, nil
+		}
+		if !h.InMainConfig {
+			return m, m.setToast(toastError, "Cet hôte vient d'un fichier Include (suppression réservée à ~/.ssh/config)")
+		}
+		m.deleteYes = false
+		m.mode = modeDeleteHost
 		return m, nil
 	}
 
@@ -540,6 +928,21 @@ func (m model) updateBrowse(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) handleBrowseMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	g := m.computeLayout()
+
+	// Clic dans l'en-tête pour basculer entre les onglets Clés / Hôtes
+	if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && msg.Y == 0 {
+		// Position approximative des onglets dans l'en-tête : après "▌▌▌▌▌  GOSSH  " (~16 cols)
+		if msg.X >= 15 && msg.X <= 28 && m.tab != tabKeys {
+			m.tab = tabKeys
+			m.syncDetailViewport(true)
+			return m, nil
+		}
+		if msg.X > 28 && msg.X <= 44 && m.tab != tabHosts {
+			m.tab = tabHosts
+			m.syncDetailViewport(true)
+			return m, nil
+		}
+	}
 
 	inDetailPane := false
 	if g.sideBySide {
@@ -552,8 +955,12 @@ func (m model) handleBrowseMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case tea.MouseButtonWheelUp:
 		if inDetailPane {
 			m.detailVP.LineUp(3)
-		} else if m.cursor > 0 {
-			m.cursor--
+		} else if m.tab == tabKeys && m.keyCursor > 0 {
+			m.keyCursor--
+			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
+		} else if m.tab == tabHosts && m.hostCursor > 0 {
+			m.hostCursor--
 			m.ensureCursorVisible()
 			m.syncDetailViewport(true)
 		}
@@ -562,23 +969,34 @@ func (m model) handleBrowseMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case tea.MouseButtonWheelDown:
 		if inDetailPane {
 			m.detailVP.LineDown(3)
-		} else if m.cursor < len(m.filtered)-1 {
-			m.cursor++
+		} else if m.tab == tabKeys && m.keyCursor < len(m.filteredKeys)-1 {
+			m.keyCursor++
+			m.ensureCursorVisible()
+			m.syncDetailViewport(true)
+		} else if m.tab == tabHosts && m.hostCursor < len(m.filteredHosts)-1 {
+			m.hostCursor++
 			m.ensureCursorVisible()
 			m.syncDetailViewport(true)
 		}
 		return m, nil
 
 	case tea.MouseButtonLeft:
-		if msg.Action != tea.MouseActionPress {
+		if msg.Action != tea.MouseActionPress || inDetailPane {
 			return m, nil
 		}
-		if !inDetailPane {
-			row := msg.Y - g.listStartY
-			if row >= 0 && row < m.listVisibleRows() {
-				idx := m.listOffset + row
-				if idx >= 0 && idx < len(m.filtered) && idx != m.cursor {
-					m.cursor = idx
+		row := msg.Y - g.listStartY
+		if row >= 0 && row < m.listVisibleRows() {
+			if m.tab == tabKeys {
+				idx := m.keyOffset + row
+				if idx >= 0 && idx < len(m.filteredKeys) && idx != m.keyCursor {
+					m.keyCursor = idx
+					m.ensureCursorVisible()
+					m.syncDetailViewport(true)
+				}
+			} else {
+				idx := m.hostOffset + row
+				if idx >= 0 && idx < len(m.filteredHosts) && idx != m.hostCursor {
+					m.hostCursor = idx
 					m.ensureCursorVisible()
 					m.syncDetailViewport(true)
 				}
@@ -587,6 +1005,35 @@ func (m model) handleBrowseMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	return m, nil
+}
+
+func (m model) updateActions(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+	cancelled, act := m.palette.update(msg)
+	if cancelled {
+		m.mode = modeBrowse
+		return m, nil
+	}
+	if act != actionNone {
+		m.mode = modeBrowse
+		return m.executeAction(act)
+	}
+	return m, nil
+}
+
+func (m model) updateHelp(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok {
+		switch keyMsg.String() {
+		case "ctrl+c":
+			return m, tea.Quit
+		case "esc", "?", "q", "enter":
+			m.mode = modeBrowse
+			return m, nil
+		}
+	}
 	return m, nil
 }
 
@@ -603,7 +1050,7 @@ func (m model) updateFilter(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filterInput.SetValue("")
 			m.filterInput.Blur()
 			m.mode = modeBrowse
-			m.applyFilter("")
+			m.applyFilter("", "")
 			m.syncDetailViewport(true)
 			return m, nil
 		}
@@ -611,7 +1058,7 @@ func (m model) updateFilter(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.filterInput, cmd = m.filterInput.Update(msg)
-	m.applyFilter("")
+	m.applyFilter("", "")
 	m.syncDetailViewport(true)
 	return m, cmd
 }
@@ -624,14 +1071,88 @@ func (m model) updateCreate(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	cmd, cancelled, submitted := m.wizard.update(msg)
+	cmd, action := m.wizard.update(msg)
+	switch action {
+	case wizardCancel:
+		m.mode = modeBrowse
+		return m, nil
+	case wizardSubmit:
+		m.busy = true
+		return m, createKeyCmd(m.wizard.options())
+	case wizardFinish:
+		m.mode = modeBrowse
+		name := ""
+		if m.wizard.createdKey != nil {
+			name = m.wizard.createdKey.Name
+		}
+		return m, m.setToast(toastSuccess, fmt.Sprintf("✓ Clé %s prête !", name))
+	case wizardAddHost:
+		if m.wizard.createdKey != nil {
+			m.addHost = newHostModal(*m.wizard.createdKey, m.sshDir)
+			m.mode = modeAddHost
+			return m, m.addHost.focusCurrent()
+		}
+		m.mode = modeBrowse
+		return m, nil
+	}
+	return m, cmd
+}
+
+func (m model) updateAddHost(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	cmd, cancelled, entry := m.addHost.update(msg)
 	if cancelled {
 		m.mode = modeBrowse
 		return m, nil
 	}
-	if submitted {
-		m.busy = true
-		return m, createKeyCmd(m.wizard.options())
+	if entry != nil {
+		if err := sshconfig.AddHost(m.sshDir, *entry); err != nil {
+			m.addHost.errMsg = err.Error()
+			return m, nil
+		}
+		alias := entry.Host
+		m.mode = modeBrowse
+		return m, tea.Batch(
+			loadDataCmd(m.addHost.keyName, alias),
+			m.setToast(toastSuccess, fmt.Sprintf("✓ Hôte %s ajouté à ~/.ssh/config", alias)),
+		)
+	}
+	return m, cmd
+}
+
+func (m model) updateDeploy(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	cmd, cancelled, launch := m.deploy.update(msg)
+	if cancelled {
+		m.mode = modeBrowse
+		return m, nil
+	}
+	if launch != nil {
+		m.mode = modeBrowse
+		keyName := m.deploy.key.Name
+		label := launch.label
+		return m, tea.ExecProcess(launch.cmd, func(err error) tea.Msg {
+			return deployFinishedMsg{keyName: keyName, label: label, err: err}
+		})
+	}
+	return m, cmd
+}
+
+func (m model) updateTest(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	cmd, cancelled := m.testConn.update(msg)
+	if cancelled {
+		m.mode = modeBrowse
+		return m, nil
 	}
 	return m, cmd
 }
@@ -651,11 +1172,27 @@ func (m model) updateConnect(msg tea.Msg) (tea.Model, tea.Cmd) {
 		keyName := m.connect.key.Name
 		label := launch.label
 		return m, tea.ExecProcess(launch.cmd, func(err error) tea.Msg {
-			return sshSessionFinishedMsg{
-				keyName: keyName,
-				label:   label,
-				err:     err,
-			}
+			return sshSessionFinishedMsg{keyName: keyName, label: label, err: err}
+		})
+	}
+	return m, cmd
+}
+
+func (m model) updateTunnel(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if keyMsg, ok := msg.(tea.KeyMsg); ok && keyMsg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	cmd, cancelled, launch := m.tunnel.update(msg)
+	if cancelled {
+		m.mode = modeBrowse
+		return m, nil
+	}
+	if launch != nil {
+		m.mode = modeBrowse
+		label := launch.label
+		return m, tea.ExecProcess(launch.cmd, func(err error) tea.Msg {
+			return tunnelFinishedMsg{label: label, err: err}
 		})
 	}
 	return m, cmd
@@ -683,26 +1220,69 @@ func (m model) updateDelete(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.deleteYes = !m.deleteYes
 		return m, nil
 	case "y":
-		m.deleteYes = true
-		return m.performDelete(k)
+		return m.performDeleteKey(k)
 	case "enter":
 		if !m.deleteYes {
 			m.mode = modeBrowse
 			return m, nil
 		}
-		return m.performDelete(k)
+		return m.performDeleteKey(k)
 	}
 	return m, nil
 }
 
-func (m model) performDelete(k sshkeys.KeyInfo) (tea.Model, tea.Cmd) {
+func (m model) performDeleteKey(k sshkeys.KeyInfo) (tea.Model, tea.Cmd) {
 	m.mode = modeBrowse
 	if err := sshkeys.Delete(k); err != nil {
 		return m, m.setToast(toastError, err.Error())
 	}
 	return m, tea.Batch(
-		loadKeysCmd(""),
+		loadDataCmd("", ""),
 		m.setToast(toastSuccess, fmt.Sprintf("✓ Clé %s supprimée", k.Name)),
+	)
+}
+
+func (m model) updateDeleteHost(msg tea.Msg) (tea.Model, tea.Cmd) {
+	keyMsg, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return m, nil
+	}
+
+	h, hasHost := m.selectedHost()
+	if !hasHost {
+		m.mode = modeBrowse
+		return m, nil
+	}
+
+	switch keyMsg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc", "n":
+		m.mode = modeBrowse
+		return m, nil
+	case "left", "right", "h", "l", "tab":
+		m.deleteYes = !m.deleteYes
+		return m, nil
+	case "y":
+		return m.performDeleteHost(h)
+	case "enter":
+		if !m.deleteYes {
+			m.mode = modeBrowse
+			return m, nil
+		}
+		return m.performDeleteHost(h)
+	}
+	return m, nil
+}
+
+func (m model) performDeleteHost(h sshconfig.HostEntry) (tea.Model, tea.Cmd) {
+	m.mode = modeBrowse
+	if err := sshconfig.DeleteHost(m.sshDir, h.Host); err != nil {
+		return m, m.setToast(toastError, err.Error())
+	}
+	return m, tea.Batch(
+		loadDataCmd("", ""),
+		m.setToast(toastSuccess, fmt.Sprintf("✓ Hôte %s supprimé de ~/.ssh/config", h.Host)),
 	)
 }
 
@@ -711,36 +1291,50 @@ func (m model) View() string {
 		return "Chargement..."
 	}
 
-	if m.mode == modeCreate {
+	switch m.mode {
+	case modeActions:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.palette.view(m.width))
+	case modeHelp:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, renderHelpModal(m.width))
+	case modeCreate:
 		modal := m.wizard.view(m.width)
 		if m.busy {
 			modal = modalStyle.Render(sectionTitleStyle.Render("Génération de la clé avec ssh-keygen..."))
 		}
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
-	}
-
-	if m.mode == modeConnect {
-		modal := m.connect.view(m.width)
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
-	}
-
-	if m.mode == modeDelete {
-		modal := m.renderDeleteModal()
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modal)
+	case modeConnect:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.connect.view(m.width))
+	case modeTunnel:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.tunnel.view(m.width))
+	case modeAddHost:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.addHost.view(m.width))
+	case modeDeploy:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.deploy.view(m.width))
+	case modeTest:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.testConn.view(m.width))
+	case modeDelete:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.renderDeleteKeyModal())
+	case modeDeleteHost:
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.renderDeleteHostModal())
 	}
 
 	header := m.renderHeader()
 	footer := m.renderFooter()
 	g := m.computeLayout()
 
+	var leftPane, rightPane string
+	if m.tab == tabHosts {
+		leftPane = m.renderHostListPane(g.leftInnerW, g.leftInnerH)
+		rightPane = m.renderHostDetailPane(g.rightInnerW, g.rightInnerH)
+	} else {
+		leftPane = m.renderKeyListPane(g.leftInnerW, g.leftInnerH)
+		rightPane = m.renderKeyDetailPane(g.rightInnerW, g.rightInnerH)
+	}
+
 	var body string
 	if g.sideBySide {
-		leftPane := m.renderListPane(g.leftInnerW, g.leftInnerH)
-		rightPane := m.renderDetailPane(g.rightInnerW, g.rightInnerH)
 		body = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, " ", rightPane)
 	} else {
-		leftPane := m.renderListPane(g.leftInnerW, g.leftInnerH)
-		rightPane := m.renderDetailPane(g.rightInnerW, g.rightInnerH)
 		body = lipgloss.JoinVertical(lipgloss.Left, leftPane, rightPane)
 	}
 
@@ -755,29 +1349,32 @@ func (m model) renderHeader() string {
 		}
 	}
 
-	keyLabel := "clés"
-	if len(m.keys) == 1 {
-		keyLabel = "clé"
+	keysLabel := fmt.Sprintf("Clés (%d)", len(m.keys))
+	hostsLabel := fmt.Sprintf("Hôtes (%d)", len(m.hosts))
+
+	var keysTab, hostsTab string
+	if m.tab == tabKeys {
+		keysTab = activeTabStyle.Render(keysLabel)
+		hostsTab = inactiveTabStyle.Render(hostsLabel)
+	} else {
+		keysTab = inactiveTabStyle.Render(keysLabel)
+		hostsTab = activeTabStyle.Render(hostsLabel)
 	}
 
-	left := appTitleStyle.Render(" gossh ") + "  " +
-		headerMetaStyle.Render(m.sshDir) +
-		headerMetaStyle.Render(fmt.Sprintf(" · %d %s", len(m.keys), keyLabel))
-
+	line := renderMistralBrand() + "  " + keysTab + " " + hostsTab + "   " + headerMetaStyle.Render(m.sshDir)
 	if loadedCount > 0 {
-		left += headerMetaStyle.Render(" · ") + headerBadgeGreen.Render(fmt.Sprintf("● %d dans l'agent", loadedCount))
+		line += headerMetaStyle.Render(" · ") + headerBadgeGreen.Render(fmt.Sprintf("● %d agent", loadedCount))
 	}
-
-	return left
+	return line
 }
 
-func (m model) renderListPane(innerW, innerH int) string {
+func (m model) renderKeyListPane(innerW, innerH int) string {
 	contentW := max(10, innerW-2)
 	var b strings.Builder
 
 	title := sectionTitleStyle.Render("Clés SSH")
 	if m.filterInput.Value() != "" {
-		title += mutedStyle.Render(fmt.Sprintf(" (%d/%d)", len(m.filtered), len(m.keys)))
+		title += mutedStyle.Render(fmt.Sprintf(" (%d/%d)", len(m.filteredKeys), len(m.keys)))
 	}
 	b.WriteString(title + "\n")
 
@@ -792,15 +1389,15 @@ func (m model) renderListPane(innerW, innerH int) string {
 	if len(m.keys) == 0 {
 		b.WriteString("\n" + mutedStyle.Render("Aucune clé dans ~/.ssh") + "\n")
 		b.WriteString(helpPair("n", "créer une clé"))
-	} else if len(m.filtered) == 0 {
+	} else if len(m.filteredKeys) == 0 {
 		b.WriteString("\n" + mutedStyle.Render("Aucun résultat"))
 	} else {
 		maxRows := max(1, innerH-4)
-		end := min(len(m.filtered), m.listOffset+maxRows)
+		end := min(len(m.filteredKeys), m.keyOffset+maxRows)
 
-		for idx := m.listOffset; idx < end; idx++ {
-			k := m.keys[m.filtered[idx]]
-			selected := idx == m.cursor
+		for idx := m.keyOffset; idx < end; idx++ {
+			k := m.keys[m.filteredKeys[idx]]
+			selected := idx == m.keyCursor
 
 			cursor := "  "
 			if selected {
@@ -814,10 +1411,11 @@ func (m model) renderListPane(innerW, innerH int) string {
 
 			warnIcon := ""
 			warnLen := 0
-			if !k.HasPrivate {
+			switch k.Audit.Level {
+			case sshkeys.HealthRisk:
 				warnIcon = " " + dangerStyle.Render("✗")
 				warnLen = 2
-			} else if k.NeedsPermFix() {
+			case sshkeys.HealthWarn:
 				warnIcon = " " + warningStyle.Render("!")
 				warnLen = 2
 			}
@@ -842,19 +1440,95 @@ func (m model) renderListPane(innerW, innerH int) string {
 			}
 		}
 
-		if len(m.filtered) > maxRows {
-			b.WriteString("\n" + mutedStyle.Render(fmt.Sprintf("  %d/%d", m.cursor+1, len(m.filtered))))
+		if len(m.filteredKeys) > maxRows {
+			b.WriteString("\n" + mutedStyle.Render(fmt.Sprintf("  %d/%d", m.keyCursor+1, len(m.filteredKeys))))
 		}
 	}
 
 	style := activePaneStyle
 	if m.mode == modeFilter {
-		style = activePaneStyle.BorderForeground(colorAccent)
+		style = activePaneStyle.BorderForeground(colorYellow)
 	}
 	return style.Width(innerW).Height(innerH).Render(b.String())
 }
 
-func (m model) renderDetailPane(innerW, innerH int) string {
+func (m model) renderHostListPane(innerW, innerH int) string {
+	contentW := max(10, innerW-2)
+	var b strings.Builder
+
+	title := sectionTitleStyle.Render("Hôtes ~/.ssh/config")
+	if m.filterInput.Value() != "" {
+		title += mutedStyle.Render(fmt.Sprintf(" (%d/%d)", len(m.filteredHosts), len(m.hosts)))
+	}
+	b.WriteString(title + "\n")
+
+	if m.mode == modeFilter || m.filterInput.Value() != "" {
+		m.filterInput.Width = max(8, contentW-4)
+		b.WriteString(m.filterInput.View() + "\n")
+	} else {
+		b.WriteString(mutedStyle.Render("/ pour filtrer...") + "\n")
+	}
+	b.WriteString(mutedStyle.Render(strings.Repeat("─", contentW)) + "\n")
+
+	if len(m.hosts) == 0 {
+		b.WriteString("\n" + mutedStyle.Render("Aucun hôte dans ~/.ssh/config") + "\n")
+		b.WriteString(helpPair("n", "ajouter un hôte"))
+	} else if len(m.filteredHosts) == 0 {
+		b.WriteString("\n" + mutedStyle.Render("Aucun résultat"))
+	} else {
+		maxRows := max(1, innerH-4)
+		end := min(len(m.filteredHosts), m.hostOffset+maxRows)
+
+		for idx := m.hostOffset; idx < end; idx++ {
+			h := m.hosts[m.filteredHosts[idx]]
+			selected := idx == m.hostCursor
+
+			cursor := "  "
+			if selected {
+				cursor = "▸ "
+			}
+
+			tag := h.HostName
+			if tag == "" {
+				tag = "-"
+			}
+			tag = truncate(tag, max(8, contentW/2))
+
+			availHost := contentW - 3 - utf8.RuneCountInString(tag)
+			if availHost < 6 {
+				availHost = 6
+			}
+			displayHost := truncate(h.Host, availHost)
+			padSpaces := max(1, contentW-2-utf8.RuneCountInString(displayHost)-utf8.RuneCountInString(tag))
+
+			if selected {
+				rowText := cursor + displayHost + strings.Repeat(" ", padSpaces) + tag
+				b.WriteString(selectedItemStyle.Render(rowText))
+			} else {
+				hostStyled := normalItemStyle.Render(cursor + displayHost)
+				if h.IsWildcard {
+					hostStyled = mutedStyle.Render(cursor + displayHost)
+				}
+				b.WriteString(hostStyled + strings.Repeat(" ", padSpaces) + mutedStyle.Render(tag))
+			}
+			if idx < end-1 {
+				b.WriteString("\n")
+			}
+		}
+
+		if len(m.filteredHosts) > maxRows {
+			b.WriteString("\n" + mutedStyle.Render(fmt.Sprintf("  %d/%d", m.hostCursor+1, len(m.filteredHosts))))
+		}
+	}
+
+	style := activePaneStyle
+	if m.mode == modeFilter {
+		style = activePaneStyle.BorderForeground(colorYellow)
+	}
+	return style.Width(innerW).Height(innerH).Render(b.String())
+}
+
+func (m model) renderKeyDetailPane(innerW, innerH int) string {
 	contentW := max(20, innerW-2)
 	k, ok := m.selectedKey()
 	if !ok {
@@ -865,14 +1539,20 @@ func (m model) renderDetailPane(innerW, innerH int) string {
 		return paneStyle.Width(innerW).Height(innerH).Render(empty)
 	}
 
-	// En-tête fixe du panneau détail + indicateur de scroll si le contenu déborde
 	scrollBadge := ""
 	if m.detailVP.TotalLineCount() > m.detailVP.Height {
 		pct := int(m.detailVP.ScrollPercent() * 100)
 		scrollBadge = mutedStyle.Render(fmt.Sprintf("↕ %d%%", pct))
 	}
 
-	titleLeft := hostNameStyle.Render(k.Name) + "  " + mutedStyle.Render(truncate(k.PubPath, max(12, contentW-utf8.RuneCountInString(k.Name)-12)))
+	healthBadge := renderHealthBadge(k.Audit.Level)
+	pathDisplay := k.PubPath
+	if !k.HasPub {
+		pathDisplay = k.PrivPath
+	}
+
+	titleLeft := hostNameStyle.Render(k.Name) + "  " + healthBadge + "  " +
+		mutedStyle.Render(truncate(pathDisplay, max(10, contentW-utf8.RuneCountInString(k.Name)-26)))
 	headerLine := titleLeft
 	if scrollBadge != "" {
 		gap := max(1, contentW-lipgloss.Width(titleLeft)-lipgloss.Width(scrollBadge))
@@ -887,7 +1567,18 @@ func (m model) renderDetailPane(innerW, innerH int) string {
 	return paneStyle.Width(innerW).Height(innerH).Render(b.String())
 }
 
-func (m model) buildDetailBody(contentW int) string {
+func renderHealthBadge(lvl sshkeys.HealthLevel) string {
+	switch lvl {
+	case sshkeys.HealthGood:
+		return successStyle.Render("✓ Saine")
+	case sshkeys.HealthWarn:
+		return warningStyle.Render("! À renforcer")
+	default:
+		return dangerStyle.Render("✗ Risque")
+	}
+}
+
+func (m model) buildKeyDetailBody(contentW int) string {
 	k, ok := m.selectedKey()
 	if !ok {
 		return ""
@@ -896,14 +1587,22 @@ func (m model) buildDetailBody(contentW int) string {
 	var b strings.Builder
 	maxValW := max(12, contentW-14)
 
+	typeStr := k.Type
+	if k.KeyBits > 0 {
+		typeStr = fmt.Sprintf("%s (%d bits)", k.Type, k.KeyBits)
+	}
+
 	commentVal := truncate(k.Comment, maxValW)
 	if commentVal == "" {
 		commentVal = mutedStyle.Render("(aucun)")
 	}
 
-	pubPermStr := mutedStyle.Render(fmt.Sprintf("%04o", k.PubPerm))
-	if k.PubPerm != 0o644 {
-		pubPermStr = warningStyle.Render(fmt.Sprintf("%04o (recommandé : 0644 · p pour corriger)", k.PubPerm))
+	pubPermStr := mutedStyle.Render("(absent · g pour régénérer)")
+	if k.HasPub {
+		pubPermStr = mutedStyle.Render(fmt.Sprintf("%04o", k.PubPerm))
+		if k.PubPerm != 0o644 {
+			pubPermStr = warningStyle.Render(fmt.Sprintf("%04o (recommandé : 0644 · p pour corriger)", k.PubPerm))
+		}
 	}
 
 	privVal := dangerStyle.Render("✗ absente")
@@ -915,6 +1614,18 @@ func (m model) buildDetailBody(contentW int) string {
 		}
 	}
 
+	passVal := mutedStyle.Render("-")
+	if k.HasPrivate {
+		switch k.Passphrase {
+		case sshkeys.PassphraseProtected:
+			passVal = successStyle.Render("✓ protégée")
+		case sshkeys.PassphraseNone:
+			passVal = warningStyle.Render("! aucune passphrase  (m pour définir)")
+		default:
+			passVal = mutedStyle.Render("inconnue")
+		}
+	}
+
 	agentVal := mutedStyle.Render("indisponible")
 	switch k.AgentStatus {
 	case sshkeys.AgentLoaded:
@@ -923,22 +1634,35 @@ func (m model) buildDetailBody(contentW int) string {
 		agentVal = mutedStyle.Render("✗ non chargée  (a pour charger)")
 	}
 
-	b.WriteString(labelStyle.Render("Type") + keyTypeBadgeStyle.Render(k.Type) + "\n")
+	b.WriteString(labelStyle.Render("Type") + keyTypeBadgeStyle.Render(typeStr) + "\n")
 	b.WriteString(labelStyle.Render("Commentaire") + commentVal + "\n")
 	b.WriteString(labelStyle.Render("Empreinte") + fingerprintStyle.Render(truncate(k.Fingerprint, maxValW)) + "\n")
-	b.WriteString(labelStyle.Render("Permissions") + pubPermStr + "\n")
-	b.WriteString(labelStyle.Render("Modifiée le") + mutedStyle.Render(k.ModTime.Format("2006-01-02 15:04:05")) + "\n")
 	b.WriteString(labelStyle.Render("Clé privée") + privVal + "\n")
+	b.WriteString(labelStyle.Render("Passphrase") + passVal + "\n")
+	b.WriteString(labelStyle.Render("Permissions") + pubPermStr + "\n")
 	b.WriteString(labelStyle.Render("Agent SSH") + agentVal + "\n")
+	b.WriteString(labelStyle.Render("Modifiée le") + mutedStyle.Render(k.ModTime.Format("2006-01-02 15:04:05")) + "\n")
+
+	// Section Audit sécurité (affichée si alertes détectées)
+	if len(k.Audit.Issues) > 0 {
+		b.WriteString("\n" + sectionTitleStyle.Render("Audit sécurité") + "\n")
+		for _, iss := range k.Audit.Issues {
+			if iss.Level == sshkeys.HealthRisk {
+				b.WriteString("  " + dangerStyle.Render("✗ "+iss.Message) + "\n")
+			} else {
+				b.WriteString("  " + warningStyle.Render("! "+iss.Message) + "\n")
+			}
+		}
+	}
 
 	// Section ~/.ssh/config
 	b.WriteString("\n" + sectionTitleStyle.Render("Utilisée dans ~/.ssh/config"))
 	if !k.ConfigExists {
-		b.WriteString(" " + mutedStyle.Render("(fichier absent)") + "\n")
+		b.WriteString(" " + mutedStyle.Render("(fichier absent · h pour ajouter)") + "\n")
 	} else if len(k.ConfigUsages) == 0 {
-		b.WriteString(" " + mutedStyle.Render("(aucun hôte configuré)") + "\n")
+		b.WriteString(" " + mutedStyle.Render("(aucun hôte · h pour ajouter)") + "\n")
 	} else {
-		b.WriteString(mutedStyle.Render(fmt.Sprintf(" (%d · Entrée/s pour SSH)", len(k.ConfigUsages))) + "\n")
+		b.WriteString(mutedStyle.Render(fmt.Sprintf(" (%d)", len(k.ConfigUsages))) + "\n")
 		mainConfig := filepath.Join(m.sshDir, "config")
 		for _, u := range k.ConfigUsages {
 			target := formatTarget(u.User, u.HostName, u.Port)
@@ -953,16 +1677,129 @@ func (m model) buildDetailBody(contentW int) string {
 		}
 	}
 
-	// Clé publique complète (scrollable grâce au viewport !)
-	b.WriteString("\n" + sectionTitleStyle.Render("Clé publique") + " " + mutedStyle.Render("(c pour copier)") + "\n")
-	wrapW := max(20, contentW-4)
-	wrapped := wrapAllText(k.RawPub, wrapW)
-	b.WriteString(pubKeyBoxStyle.Width(contentW - 2).Render(wrapped))
+	// Clé publique complète (si présente)
+	if k.HasPub {
+		b.WriteString("\n" + sectionTitleStyle.Render("Clé publique") + " " + mutedStyle.Render("(c pour copier)") + "\n")
+		wrapW := max(20, contentW-4)
+		wrapped := wrapAllText(k.RawPub, wrapW)
+		b.WriteString(pubKeyBoxStyle.Width(contentW - 2).Render(wrapped))
+	}
 
 	return b.String()
 }
 
-func (m model) renderDeleteModal() string {
+func (m model) renderHostDetailPane(innerW, innerH int) string {
+	contentW := max(20, innerW-2)
+	h, ok := m.selectedHost()
+	if !ok {
+		empty := sectionTitleStyle.Render("Détails de l'hôte") + "\n\n" +
+			mutedStyle.Render("Aucun hôte dans ~/.ssh/config. Appuie sur ") +
+			helpKeyStyle.Render("n") +
+			mutedStyle.Render(" pour en ajouter un.")
+		return paneStyle.Width(innerW).Height(innerH).Render(empty)
+	}
+
+	scrollBadge := ""
+	if m.detailVP.TotalLineCount() > m.detailVP.Height {
+		pct := int(m.detailVP.ScrollPercent() * 100)
+		scrollBadge = mutedStyle.Render(fmt.Sprintf("↕ %d%%", pct))
+	}
+
+	relSrc := h.Source
+	if rel, err := filepath.Rel(m.sshDir, h.Source); err == nil && !strings.HasPrefix(rel, "..") {
+		relSrc = "~/.ssh/" + rel
+	}
+
+	titleLeft := hostNameStyle.Render(h.Host) + "  " + mutedStyle.Render(relSrc)
+	headerLine := titleLeft
+	if scrollBadge != "" {
+		gap := max(1, contentW-lipgloss.Width(titleLeft)-lipgloss.Width(scrollBadge))
+		headerLine = titleLeft + strings.Repeat(" ", gap) + scrollBadge
+	}
+
+	var b strings.Builder
+	b.WriteString(headerLine + "\n")
+	b.WriteString(mutedStyle.Render(strings.Repeat("─", contentW)) + "\n")
+	b.WriteString(m.detailVP.View())
+
+	return paneStyle.Width(innerW).Height(innerH).Render(b.String())
+}
+
+func (m model) buildHostDetailBody(contentW int) string {
+	h, ok := m.selectedHost()
+	if !ok {
+		return ""
+	}
+
+	var b strings.Builder
+
+	hostName := h.HostName
+	if hostName == "" {
+		hostName = mutedStyle.Render("(non défini)")
+	} else {
+		hostName = keyTypeBadgeStyle.Render(hostName)
+	}
+	userVal := h.User
+	if userVal == "" {
+		userVal = mutedStyle.Render("(utilisateur courant)")
+	}
+	portVal := h.Port
+	if portVal == "" {
+		portVal = mutedStyle.Render("22 (défaut)")
+	}
+
+	b.WriteString(labelStyle.Render("HostName") + hostName + "\n")
+	b.WriteString(labelStyle.Render("User") + userVal + "\n")
+	b.WriteString(labelStyle.Render("Port") + portVal + "\n")
+
+	if h.ProxyJump != "" {
+		b.WriteString(labelStyle.Render("ProxyJump") + normalItemStyle.Render(h.ProxyJump) + "\n")
+	}
+	if h.ForwardAgent != "" {
+		b.WriteString(labelStyle.Render("ForwardAgent") + normalItemStyle.Render(h.ForwardAgent) + "\n")
+	}
+	if h.IdentitiesOnly != "" {
+		b.WriteString(labelStyle.Render("IdentitiesOnly") + mutedStyle.Render(h.IdentitiesOnly) + "\n")
+	}
+
+	// Clé(s) associée(s)
+	b.WriteString("\n" + sectionTitleStyle.Render("Clé SSH associée") + "\n")
+	if len(h.IdentityFiles) == 0 {
+		b.WriteString("  " + mutedStyle.Render("Aucune IdentityFile explicite (utilise l'agent ou les clés par défaut)") + "\n")
+	} else {
+		for _, idFile := range h.IdentityFiles {
+			b.WriteString("  " + fingerprintStyle.Render(idFile))
+			if h.PrimaryKeyName != "" {
+				if k, found := m.findKeyByName(h.PrimaryKeyName); found {
+					badge := renderHealthBadge(k.Audit.Level)
+					agentStr := ""
+					if k.AgentStatus == sshkeys.AgentLoaded {
+						agentStr = " · " + successStyle.Render("● agent")
+					}
+					b.WriteString("  " + badge + agentStr)
+				}
+			}
+			b.WriteString("\n")
+		}
+		if h.PrimaryKeyName != "" {
+			b.WriteString("  " + mutedStyle.Render("Astuce : appuie sur [g] pour inspecter la clé "+h.PrimaryKeyName) + "\n")
+		}
+	}
+
+	if !h.IsWildcard {
+		alias := h.FirstAlias()
+		b.WriteString("\n" + sectionTitleStyle.Render("Commandes rapides") + "\n")
+		b.WriteString("  " + shortcutBadgeStyle.Render("[s]") + " " + mutedStyle.Render("ssh "+alias) + "\n")
+		b.WriteString("  " + shortcutBadgeStyle.Render("[f]") + " " + mutedStyle.Render("ssh -N -L <local>:localhost:<distant> "+alias) + "\n")
+		b.WriteString("  " + shortcutBadgeStyle.Render("[t]") + " " + mutedStyle.Render("Tester l'authentification SSH") + "\n")
+	} else {
+		b.WriteString("\n" + mutedStyle.Render("Bloc générique (wildcard) appliqué à plusieurs hôtes.") + "\n")
+	}
+
+	return b.String()
+}
+
+func (m model) renderDeleteKeyModal() string {
 	k, ok := m.selectedKey()
 	if !ok {
 		return ""
@@ -971,7 +1808,9 @@ func (m model) renderDeleteModal() string {
 	var b strings.Builder
 	b.WriteString(dangerStyle.Render("Supprimer la clé SSH ?") + "\n\n")
 	b.WriteString("Tu es sur le point de supprimer définitivement :\n")
-	b.WriteString("  • " + hostNameStyle.Render(k.PubPath) + "\n")
+	if k.HasPub {
+		b.WriteString("  • " + hostNameStyle.Render(k.PubPath) + "\n")
+	}
 	if k.HasPrivate {
 		b.WriteString("  • " + dangerStyle.Render(k.PrivPath) + " " + mutedStyle.Render("(clé privée)") + "\n")
 	}
@@ -989,7 +1828,34 @@ func (m model) renderDeleteModal() string {
 	b.WriteString(cancelBtn + "   " + deleteBtn + "\n\n")
 	b.WriteString(helpPair("←/→", "choisir") + "  " + helpPair("Entrée", "valider") + "  " + helpPair("Esc", "annuler"))
 
-	return dangerModalStyle.Width(min(62, max(44, m.width-6))).Render(b.String())
+	return dangerModalStyle.Padding(1, 3).Width(min(64, max(46, m.width-6))).Render(b.String())
+}
+
+func (m model) renderDeleteHostModal() string {
+	h, ok := m.selectedHost()
+	if !ok {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString(dangerStyle.Render("Supprimer cet hôte de ~/.ssh/config ?") + "\n\n")
+	b.WriteString("Le bloc suivant sera retiré de ~/.ssh/config :\n")
+	b.WriteString("  • " + hostNameStyle.Render("Host "+h.Host))
+	if h.HostName != "" {
+		b.WriteString(mutedStyle.Render(" → ") + keyTypeBadgeStyle.Render(formatTarget(h.User, h.HostName, h.Port)))
+	}
+	b.WriteString("\n" + mutedStyle.Render("(Tes fichiers de clés SSH ne seront pas supprimés.)") + "\n\n")
+
+	cancelBtn := activeButtonStyle.Render("Annuler")
+	deleteBtn := inactiveButtonStyle.Render("Supprimer")
+	if m.deleteYes {
+		cancelBtn = inactiveButtonStyle.Render("Annuler")
+		deleteBtn = dangerButtonStyle.Render("Supprimer")
+	}
+	b.WriteString(cancelBtn + "   " + deleteBtn + "\n\n")
+	b.WriteString(helpPair("←/→", "choisir") + "  " + helpPair("Entrée", "valider") + "  " + helpPair("Esc", "annuler"))
+
+	return dangerModalStyle.Padding(1, 3).Width(min(64, max(46, m.width-6))).Render(b.String())
 }
 
 func (m model) renderFooter() string {
@@ -1008,32 +1874,33 @@ func (m model) renderFooter() string {
 		help = strings.Join([]string{
 			helpPair("Entrée", "valider filtre"),
 			helpPair("Esc", "effacer"),
-		}, "  ")
-	} else {
-		agentLabel := "agent"
-		permPair := helpPair("p", "perms")
-		if k, ok := m.selectedKey(); ok {
-			if k.AgentStatus == sshkeys.AgentLoaded {
-				agentLabel = "décharger"
-			} else if k.HasPrivate {
-				agentLabel = "charger"
-			}
-			if k.NeedsPermFix() {
-				permPair = warningStyle.Render("[p]") + " " + warningStyle.Render("fix perms")
-			}
-		}
+		}, "   ")
+	} else if m.tab == tabHosts {
 		help = strings.Join([]string{
-			helpPair("↑/↓", "naviguer"),
-			helpPair("Entrée/s", "SSH"),
-			helpPair("c", "copier"),
-			helpPair("a", agentLabel),
-			permPair,
-			helpPair("n", "créer"),
-			helpPair("d", "suppr"),
+			helpPair("Tab", "clés"),
+			helpPair("↑/↓", "nav"),
+			helpPair("Entrée", "actions"),
+			helpPair("n", "+hôte"),
 			helpPair("/", "filtrer"),
-			helpPair("J/K", "scroll"),
+			helpPair("?", "aide"),
 			helpPair("q", "quitter"),
-		}, "  ")
+		}, "   ")
+	} else {
+		parts := []string{
+			helpPair("Tab", "hôtes"),
+			helpPair("↑/↓", "nav"),
+			helpPair("Entrée", "actions"),
+			helpPair("n", "créer"),
+			helpPair("/", "filtrer"),
+		}
+		if k, ok := m.selectedKey(); ok && k.NeedsPermFix() {
+			parts = append(parts, warningStyle.Render("[p] fix perms"))
+		}
+		parts = append(parts,
+			helpPair("?", "aide"),
+			helpPair("q", "quitter"),
+		)
+		help = strings.Join(parts, "   ")
 	}
 
 	if toastLine != "" {

@@ -70,3 +70,62 @@ Host staging
 		t.Errorf("usage[2] inattendu: %+v", usages[2])
 	}
 }
+
+func TestAddHost(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+
+	err := AddHost(sshDir, NewHostEntry{
+		Host:         "prod-web",
+		HostName:     "10.0.0.10",
+		User:         "ubuntu",
+		Port:         "2222",
+		IdentityFile: "~/.ssh/id_prod",
+	})
+	if err != nil {
+		t.Fatalf("AddHost a échoué: %v", err)
+	}
+
+	// Un second ajout avec le même alias doit échouer
+	if err := AddHost(sshDir, NewHostEntry{
+		Host:         "prod-web",
+		HostName:     "10.0.0.11",
+		IdentityFile: "~/.ssh/id_prod",
+	}); err == nil {
+		t.Fatal("AddHost aurait dû refuser un alias déjà existant")
+	}
+
+	usages, exists, err := FindKeyUsages(sshDir, home, filepath.Join(sshDir, "id_prod.pub"))
+	if err != nil || !exists {
+		t.Fatalf("FindKeyUsages: exists=%v err=%v", exists, err)
+	}
+	if len(usages) != 1 || usages[0].Host != "prod-web" || usages[0].Port != "2222" || usages[0].User != "ubuntu" {
+		t.Fatalf("usages inattendus après AddHost: %+v", usages)
+	}
+
+	// Test ListAllHosts et DeleteHost
+	if err := AddHost(sshDir, NewHostEntry{
+		Host:         "db-staging",
+		HostName:     "10.0.0.20",
+		User:         "deploy",
+		IdentityFile: "~/.ssh/id_prod",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	all, exists, err := ListAllHosts(sshDir, home)
+	if err != nil || !exists || len(all) != 2 {
+		t.Fatalf("ListAllHosts inattendu: len=%d exists=%v err=%v", len(all), exists, err)
+	}
+	if all[0].PrimaryKeyName != "id_prod" || !all[0].InMainConfig {
+		t.Fatalf("HostEntry[0] inattendu: %+v", all[0])
+	}
+
+	if err := DeleteHost(sshDir, "prod-web"); err != nil {
+		t.Fatalf("DeleteHost a échoué: %v", err)
+	}
+	after, _, err := ListAllHosts(sshDir, home)
+	if err != nil || len(after) != 1 || after[0].Host != "db-staging" {
+		t.Fatalf("après DeleteHost attendu uniquement db-staging, reçu %+v (err=%v)", after, err)
+	}
+}

@@ -51,6 +51,21 @@ func ViewKey(name string) error {
 		}
 	}
 
+	passVal := "-"
+	passStyle := dim
+	if k.HasPrivate {
+		switch k.Passphrase {
+		case sshkeys.PassphraseProtected:
+			passVal = "✓ protégée"
+			passStyle = green
+		case sshkeys.PassphraseNone:
+			passVal = "! aucune passphrase"
+			passStyle = yellow
+		default:
+			passVal = "inconnue"
+		}
+	}
+
 	agentVal := "indisponible"
 	agentStyle := dim
 	switch k.AgentStatus {
@@ -62,13 +77,19 @@ func ViewKey(name string) error {
 		agentStyle = dim
 	}
 
+	typeVal := k.Type
+	if k.KeyBits > 0 {
+		typeVal = fmt.Sprintf("%s (%d bits)", k.Type, k.KeyBits)
+	}
+
 	rows := []detailRow{
-		{label: "Type", value: k.Type, style: yellow},
+		{label: "Type", value: typeVal, style: yellow},
 		{label: "Commentaire", value: commentVal, style: commentStyle},
 		{label: "Empreinte", value: k.Fingerprint, style: cyan},
 		{label: "Permissions", value: fmt.Sprintf("%04o", k.PubPerm), style: dim},
 		{label: "Modifiée le", value: k.ModTime.Format("2006-01-02 15:04:05"), style: dim},
 		{label: "Clé privée", value: privVal, style: privStyle},
+		{label: "Passphrase", value: passVal, style: passStyle},
 		{label: "Agent SSH", value: agentVal, style: agentStyle},
 	}
 

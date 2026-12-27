@@ -21,6 +21,17 @@ const (
 	stepComment
 	stepPassphrase
 	stepConfirm
+	stepDone
+)
+
+type wizardAction int
+
+const (
+	wizardNone wizardAction = iota
+	wizardCancel
+	wizardSubmit
+	wizardFinish
+	wizardAddHost
 )
 
 type createWizard struct {
@@ -29,6 +40,7 @@ type createWizard struct {
 	algoIdx         int
 	commentInput    textinput.Model
 	passphraseInput textinput.Model
+	createdKey      *sshkeys.KeyInfo
 	errMsg          string
 	sshDir          string
 }
@@ -107,26 +119,42 @@ func (w *createWizard) focusCurrent() tea.Cmd {
 	}
 }
 
+func (w *createWizard) setCreated(k *sshkeys.KeyInfo) {
+	w.createdKey = k
+	w.step = stepDone
+	w.errMsg = ""
+}
+
 // update traite les événements clavier du wizard.
-// Retourne (cmd, cancelled, submitted).
-func (w *createWizard) update(msg tea.Msg) (tea.Cmd, bool, bool) {
+// Retourne (cmd, wizardAction).
+func (w *createWizard) update(msg tea.Msg) (tea.Cmd, wizardAction) {
 	if keyMsg, ok := msg.(tea.KeyMsg); ok {
+		if w.step == stepDone {
+			switch keyMsg.String() {
+			case "h":
+				return nil, wizardAddHost
+			case "enter", "esc", "q":
+				return nil, wizardFinish
+			}
+			return nil, wizardNone
+		}
+
 		switch keyMsg.String() {
 		case "esc":
 			w.errMsg = ""
 			if w.step == stepName {
-				return nil, true, false
+				return nil, wizardCancel
 			}
 			w.step--
-			return w.focusCurrent(), false, false
+			return w.focusCurrent(), wizardNone
 
 		case "shift+tab":
 			w.errMsg = ""
 			if w.step > stepName {
 				w.step--
-				return w.focusCurrent(), false, false
+				return w.focusCurrent(), wizardNone
 			}
-			return nil, false, false
+			return nil, wizardNone
 
 		case "enter":
 			w.errMsg = ""
@@ -134,25 +162,25 @@ func (w *createWizard) update(msg tea.Msg) (tea.Cmd, bool, bool) {
 			case stepName:
 				if err := sshkeys.ValidateKeyName(w.nameInput.Value()); err != nil {
 					w.errMsg = err.Error()
-					return nil, false, false
+					return nil, wizardNone
 				}
 				w.step = stepAlgo
-				return w.focusCurrent(), false, false
+				return w.focusCurrent(), wizardNone
 
 			case stepAlgo:
 				w.step = stepComment
-				return w.focusCurrent(), false, false
+				return w.focusCurrent(), wizardNone
 
 			case stepComment:
 				w.step = stepPassphrase
-				return w.focusCurrent(), false, false
+				return w.focusCurrent(), wizardNone
 
 			case stepPassphrase:
 				w.step = stepConfirm
-				return w.focusCurrent(), false, false
+				return w.focusCurrent(), wizardNone
 
 			case stepConfirm:
-				return nil, false, true
+				return nil, wizardSubmit
 			}
 		}
 
@@ -162,31 +190,31 @@ func (w *createWizard) update(msg tea.Msg) (tea.Cmd, bool, bool) {
 				if w.algoIdx > 0 {
 					w.algoIdx--
 				}
-				return nil, false, false
+				return nil, wizardNone
 			case "down", "j":
 				if w.algoIdx < len(sshkeys.Algorithms)-1 {
 					w.algoIdx++
 				}
-				return nil, false, false
+				return nil, wizardNone
 			case "1":
 				w.algoIdx = 0
-				return nil, false, false
+				return nil, wizardNone
 			case "2":
 				if len(sshkeys.Algorithms) > 1 {
 					w.algoIdx = 1
 				}
-				return nil, false, false
+				return nil, wizardNone
 			case "3":
 				if len(sshkeys.Algorithms) > 2 {
 					w.algoIdx = 2
 				}
-				return nil, false, false
+				return nil, wizardNone
 			}
-			return nil, false, false
+			return nil, wizardNone
 		}
 
 		if w.step == stepConfirm {
-			return nil, false, false
+			return nil, wizardNone
 		}
 	}
 
@@ -199,7 +227,7 @@ func (w *createWizard) update(msg tea.Msg) (tea.Cmd, bool, bool) {
 	case stepPassphrase:
 		w.passphraseInput, cmd = w.passphraseInput.Update(msg)
 	}
-	return cmd, false, false
+	return cmd, wizardNone
 }
 
 func (w *createWizard) view(maxWidth int) string {
@@ -279,6 +307,15 @@ func (w *createWizard) view(maxWidth int) string {
 		body.WriteString(labelStyle.Render("Commentaire") + comment + "\n")
 		body.WriteString(labelStyle.Render("Passphrase") + passLabel + "\n\n")
 		body.WriteString(activeButtonStyle.Render("Entrée : Générer la clé"))
+
+	case stepDone:
+		k := w.createdKey
+		body.WriteString(successStyle.Render(fmt.Sprintf("✓ Clé %s créée avec succès !", k.Name)) + "\n\n")
+		body.WriteString(labelStyle.Render("Chemin") + mutedStyle.Render(k.PrivPath) + "\n")
+		body.WriteString(labelStyle.Render("Type") + keyTypeBadgeStyle.Render(k.Type) + "\n")
+		body.WriteString(labelStyle.Render("Empreinte") + fingerprintStyle.Render(truncate(k.Fingerprint, modalW-22)) + "\n\n")
+		body.WriteString(lipgloss.NewStyle().Bold(true).Render("Associer cette clé à un hôte dans ~/.ssh/config ?") + "\n\n")
+		body.WriteString(activeButtonStyle.Render("h : + Ajouter un hôte") + "   " + inactiveButtonStyle.Render("Entrée : Terminer"))
 	}
 
 	if w.errMsg != "" {
@@ -293,6 +330,8 @@ func (w *createWizard) view(maxWidth int) string {
 		hint = helpPair("↑/↓", "choisir") + "  " + helpPair("Entrée", "suivant") + "  " + helpPair("Esc", "retour")
 	case stepConfirm:
 		hint = helpPair("Entrée", "créer") + "  " + helpPair("Esc", "retour")
+	case stepDone:
+		hint = helpPair("h", "ajouter un hôte") + "  " + helpPair("Entrée/Esc", "terminer")
 	default:
 		hint = helpPair("Entrée", "suivant") + "  " + helpPair("Esc", "retour")
 	}

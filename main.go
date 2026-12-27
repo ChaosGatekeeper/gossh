@@ -13,10 +13,16 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+var (
+	version = "0.2.0"
+	commit  = "local"
+)
+
 func main() {
 	cmd := &cli.Command{
-		Name:  "gossh",
-		Usage: "gérer ses clés SSH simplement",
+		Name:    "gossh",
+		Usage:   "gérer ses clés SSH simplement",
+		Version: fmt.Sprintf("%s (%s)", version, commit),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return tui.Run()
 		},
